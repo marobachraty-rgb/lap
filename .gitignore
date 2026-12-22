@@ -1,0 +1,19 @@
+# Personal backups: never publish these
+lap-backup-*.json
+
+# Test files
+test/
+tests/
+*.test.js
+*.spec.js
+test-results/
+playwright-report/
+playwright.config.*
+node_modules/
+package.json
+package-lock.json
+
+# Other local files
+*.zip
+.DS_Store
+.claude/
