@@ -1,7 +1,7 @@
 /* Opens from the phone's cache first, so Lap works offline.
    Raise the CACHE number on every release: that is what makes phones fetch the new files. They are fetched as one
    complete set in the background and used the next time Lap opens, so old and new files never mix. */
-const CACHE = 'lap-3';
+const CACHE = 'lap-4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'funnel.woff2', 'funnel-ext.woff2', 'playfair.woff2', 'playfair-ext.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

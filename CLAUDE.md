@@ -13,13 +13,15 @@ Personal tracker for one iPhone, opened from the Home Screen. Live at https://ma
 
 ## How it works
 - Daily tasks: `state.tasks` is one list that repeats every day. `state.days[date].t` holds the ids crossed out that day. A removed task gets an `ended` date, so earlier days stay correct.
+- Goals with `mode: 'time'` count down to `timeTarget`. `times` holds every logged time in seconds: the first is 0 %, the best one counts. Changing a goal's mode keeps the old numbers.
+- Everything typed by hand must be easy to correct and delete, right after it is added, with Undo.
 - Put numbers in input fields with `plain()`, never `fmt()`, and read them with `toNum()`.
 - Nothing from the example may reach saved data. `dropUndo()` runs when the example opens or closes.
 - iOS can close the database in the background. `save()` reconnects once.
 
 ## Look
-Two references in one: a black room with bright colour (lime, coral, mint, silver) and a paper exhibition sheet inside it. One dark theme for light and dark mode.
-- Readability first: Funnel at 16px or larger for everything you read or tap (15px only for chart labels, and tabs on the smallest iPhones). Playfair only for titles of 24px or more. No lines behind text.
-- Paper sheets hold what you cross out. Each number keeps one colour card everywhere (`tone()`). Lime means "do this" or "done".
+Black and grey, plain and readable. The owner found bright colours, glow and gradients too flashy: don't bring them back.
+- Only greys in `style.css`, set at the top. Colour comes only from the owner's own goal pictures. One dark theme for light and dark mode.
+- Funnel at 16px or larger for everything you read or tap (15px only for chart labels, and tabs on the smallest iPhones). Playfair only for titles of 24px or more. No lines behind text.
+- White buttons are the main action. Words instead of icons for things like Delete.
 - Goal pictures hang on four columns on the Board, never in even rows. No tilted or overlapping cards.
-- Change colours only at the top of `style.css`.

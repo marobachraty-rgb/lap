@@ -14,6 +14,7 @@ const toNum = s => {
   const n = parseFloat(cut < 0 ? s.replace(/[.,]/g, '') : s.slice(0, cut).replace(/[.,]/g, '') + '.' + s.slice(cut + 1));
   return Number.isFinite(n) && n >= 0 ? round(n) : null;
 };
+const clock = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + pad(m) : m) + ':' + pad(s % 60); };     // 1500 s is 25:00
 const withUnit = (n, unit) => fmt(n) + (unit ? ' ' + unit : '');
 
 /* Dates are local 'YYYY-MM-DD' strings, so time zones and DST can't shift a day. */
@@ -29,8 +30,8 @@ const short = s => dateText(s, s.slice(0, 4) === today().slice(0, 4) ? { day: 'n
 const isDay = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s);
 
 const ICON = {
-  left: '<path d="M14.5 5l-7 7 7 7"/>', right: '<path d="M9.5 5l7 7-7 7"/>', up: '<path d="M12 20V5M5.5 11.5L12 5l6.5 6.5"/>',
-  plus: '<path d="M12 4v16M4 12h16"/>', minus: '<path d="M4 12h16"/>', check: '<path d="M4.5 12.5l5 5L19.5 7"/>', cross: '<path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/>'
+  left: '<path d="M14.5 5l-7 7 7 7"/>', right: '<path d="M9.5 5l7 7-7 7"/>',
+  plus: '<path d="M12 4v16M4 12h16"/>', minus: '<path d="M4 12h16"/>', check: '<path d="M4.5 12.5l5 5L19.5 7"/>'
 };
 const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -111,9 +112,11 @@ function clean(raw) {
   }
   for (const g of Array.isArray(raw.goals) ? raw.goals : []) if (g && g.id) out.goals.push({
     id: str(g.id, 40), title: str(g.title, 200) || 'Untitled', why: str(g.why), due: isDay(g.due) ? g.due : '',
-    mode: ['steps', 'number'].includes(g.mode) || out.metrics.some(m => 'm:' + m.id === g.mode) ? g.mode : 'steps',
+    mode: ['steps', 'number', 'time'].includes(g.mode) || out.metrics.some(m => 'm:' + m.id === g.mode) ? g.mode : 'steps',
     current: num(g.current, 0), target: num(g.target, 0), unit: str(g.unit, 10), created: isDay(g.created) ? g.created : today(),
-    steps: (Array.isArray(g.steps) ? g.steps : []).filter(s => s && s.id).map(s => ({ id: str(s.id, 40), text: str(s.text, 300), due: isDay(s.due) ? s.due : '', done: isDay(s.done) ? s.done : null }))
+    steps: (Array.isArray(g.steps) ? g.steps : []).filter(s => s && s.id).map(s => ({ id: str(s.id, 40), text: str(s.text, 300), due: isDay(s.due) ? s.due : '', done: isDay(s.done) ? s.done : null })),
+    ...(num(g.timeTarget, 0) ? { timeTarget: g.timeTarget } : {}),
+    ...(Array.isArray(g.times) ? { times: g.times.filter(t => t && str(t.id) && isDay(t.d) && num(t.s, 0)).map(t => ({ id: str(t.id, 40), d: t.d, s: t.s })) } : {})
   });
   for (const [k, r] of Object.entries(raw.reviews || {})) if (isDay(k) && r) out.reviews[k] = { worked: str(r.worked), blocked: str(r.blocked), change: str(r.change) };
   return out;
@@ -122,8 +125,6 @@ const cleanPhotos = p => Object.fromEntries(Object.entries(p || {}).filter(([, v
 
 /* ---------- Sums ---------- */
 const metrics = () => state.metrics.filter(m => !m.archived);
-const TONES = ['coral', 'mint', 'silver', 'lime'];     // each number, and each goal without a picture, keeps its colour everywhere
-const tone = (list, x) => 'tone-' + TONES[Math.max(0, list.indexOf(x)) % 4];
 const valueOn = (d, id) => state.days[d]?.m[id];
 const weekSum = (mon, id) => { let t = 0; for (let i = 0; i < 7; i++) t += valueOn(addDays(mon, i), id) || 0; return round(t); };
 const loggedDays = mon => { let n = 0; for (let i = 0; i < 7; i++) { const r = state.days[addDays(mon, i)]; if (r && (Object.keys(r.m).length || r.t?.length)) n++; } return n; };
@@ -140,10 +141,17 @@ function taskCount(d) {
   return !all.length ? '' : n === all.length ? (n === 1 ? 'Your daily task is done' : `All ${n} daily tasks done`) : `${n} of ${all.length} daily tasks done`;
 }
 
+const bestTime = g => Math.min(...g.times.map(t => t.s));
 function goalProgress(g) {
   if (g.mode === 'steps') {
     const done = g.steps.filter(s => s.done).length, all = g.steps.length;
     return { p: all ? done / all : 0, text: all ? `${done} of ${all} steps` : 'No steps yet' };
+  }
+  if (g.mode === 'time') {                    // the first time is 0 %, the time to beat is 100 %, and the best time counts
+    const times = g.times || [], goal = g.timeTarget || 0;
+    if (!times.length) return { p: 0, text: `No time yet, goal ${clock(goal)}` };
+    const best = bestTime(g), first = times[0].s;
+    return { p: best <= goal ? 1 : (first - best) / (first - goal), text: `Best ${clock(best)}, goal ${clock(goal)}` };
   }
   let cur = g.current, unit = g.unit;
   if (g.mode.startsWith('m:')) {
@@ -185,22 +193,9 @@ function banner() {
 
 const relDay = d => d === today() ? 'Today' : d === addDays(today(), -1) ? 'Yesterday' : dateText(d, { year: 'numeric' });
 const taskRow = t => `<li><button class="row" role="checkbox" aria-checked="${isDone(day, t.id)}" data-act="task" data-id="${esc(t.id)}"><span class="say"><span class="strike">${esc(t.text)}</span></span><span class="dot">${icon('check')}</span></button></li>`;
-/* The dial has one segment per daily task, in the order of the list; it lights up as they are crossed out */
-function dial() {
-  const list = tasksOn(day), n = list.length;
-  if (!n) return '';
-  const step = 360 / n, gap = n > 1 ? Math.min(7, step * .3) : 0, done = list.filter(t => isDone(day, t.id)).length;
-  return `<svg viewBox="-60 -60 120 120" style="--p:${done / n}"><defs><radialGradient id="core"><stop offset="0" stop-color="#E4F58A"/><stop offset=".55" stop-color="#A9E67C"/><stop offset="1" stop-color="#5E8F3E"/></radialGradient></defs>
-    ${list.map((t, i) => `<circle class="seg ${isDone(day, t.id) ? 'on' : ''}" r="52" pathLength="360" stroke-dasharray="${step - gap} 360" transform="rotate(${-90 + i * step + gap / 2})"/>`).join('')}
-    <circle class="thin" r="42"/><circle class="ticks" r="37.5" pathLength="180"/><circle class="off" r="32"/><circle class="core" r="32" fill="url(#core)"/>
-    <text y="${n > 9 ? 6.5 : 8}" font-size="${n > 9 ? 19 : 24}">${done}/${n}</text></svg>`;
-}
 function paintTasks() {
   $('[data-count]').textContent = taskCount(day);
-  const list = tasksOn(day), segs = document.querySelectorAll('[data-dial] .seg'), done = list.filter(t => isDone(day, t.id)).length;
-  if (segs.length !== list.length) return void ($('[data-dial]').innerHTML = dial());
-  list.forEach((t, i) => segs[i].classList.toggle('on', isDone(day, t.id)));
-  $('[data-dial] svg').style.setProperty('--p', done / list.length); $('[data-dial] text').textContent = `${done}/${list.length}`;
+  const edit = $('[data-edit-tasks]'); if (edit) edit.hidden = !tasksOn(day).length;
 }
 const taskAdd = () => `<form class="add" data-form="task-add"><input name="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="Add a daily task" aria-label="Add a daily task"><button class="dot go" aria-label="Add">${icon('plus')}</button></form>`;
 
@@ -217,13 +212,13 @@ function viewToday() {
   steps.sort((a, b) => (!!a.s.done - !!b.s.done) || (a.s.due || '9').localeCompare(b.s.due || '9'));
   const list = tasksOn(day), started = Object.keys(state.days).length || state.tasks.length;
   return `${top4(arrows('day', isToday, 'Previous day', 'Next day'))}
-  <header class="title day"><div><h1>${dateText(day, { weekday: 'long' })} <span>${dateText(day, { day: 'numeric', month: 'long' })}</span></h1><p>${isToday ? (list.length ? '' : 'Today') : relDay(day)} <span data-count>${taskCount(day)}</span></p></div><div class="dial" data-dial aria-hidden="true">${dial()}</div></header>
-  ${isToday || list.length ? `<section class="first"><div class="sec"><h2>Daily tasks</h2>${isToday && list.length ? '<button class="link" data-act="tasks">Edit list</button>' : ''}</div>
+  <header class="title day"><div><h1>${dateText(day, { weekday: 'long' })} <span>${dateText(day, { day: 'numeric', month: 'long' })}</span></h1><p>${isToday ? (list.length ? '' : 'Today') : relDay(day)} <span data-count>${taskCount(day)}</span></p></div></header>
+  ${isToday || list.length ? `<section class="first"><div class="sec"><h2>Daily tasks</h2>${isToday ? `<button class="cell" data-act="tasks" data-edit-tasks ${list.length ? '' : 'hidden'}>Edit or delete</button>` : ''}</div>
     <div class="paper"><ul class="rows" data-tasks>${list.map(taskRow).join('')}</ul>${isToday ? taskAdd() : ''}</div>
     ${isToday && !list.length ? '<p class="pad under muted">Write each one once. It comes back every morning, ready to cross out again.</p>' : ''}</section>` : ''}
   <section>${ms.length ? '<div class="sec"><h2>Numbers</h2></div>' : ''}<div class="lanes">${ms.map(m => {
     const v = valueOn(day, m.id);
-    return `<div class="lane ${tone(ms, m)}" data-lane="${esc(m.id)}">
+    return `<div class="lane" data-lane="${esc(m.id)}">
       <div class="lane-name"><h3>${esc(m.name)}</h3><p data-sum></p></div>
       <div class="stepper">
         <input inputmode="decimal" enterkeyhint="done" autocomplete="off" data-metric="${esc(m.id)}" aria-label="${esc(m.name)}${m.unit ? ' in ' + esc(m.unit) : ''}" value="${v === undefined ? '' : plain(v)}" placeholder="0" class="${v === undefined ? 'empty' : ''}">
@@ -270,7 +265,7 @@ function stepRow(g, s, showGoal) {
 /* The picture turns from grey to colour from the bottom up; without a picture it is a canvas being filled */
 function pic(g, cls = '') {
   const { p } = goalProgress(g), src = photos[g.id];
-  return `<span class="pic ${cls} ${src ? '' : 'plain ' + tone(state.goals, g)}" style="--p:${p * 100}%">
+  return `<span class="pic ${cls} ${src ? '' : 'plain'}" style="--p:${p * 100}%">
     ${src ? `<img class="base" src="${esc(src)}" alt=""><span class="lit"><img src="${esc(src)}" alt=""></span>` : '<span class="lit"></span>'}
     ${cls === 'thumb' ? '' : `<b>${p >= 1 ? icon('check') : pct(p) + '%'}</b>`}</span>`;
 }
@@ -283,12 +278,12 @@ function dueText(g, tile) {
 
 function viewBoard() {
   const gs = state.goals;
-  return `<div class="hall">${top4(`<button class="cell c4 go" data-act="goal-new">New goal</button>`)}
+  return `${top4(`<button class="cell c4 go" data-act="goal-new">New goal</button>`)}
   <header class="title"><h1>Board</h1>${gs.length ? '<p>Pictures turn to colour<br>as you get closer.</p>' : ''}</header>
   <div class="board">${gs.map(g => `<button class="tile" data-act="goal" data-id="${esc(g.id)}">${pic(g)}
       <span class="cap"><strong>${esc(g.title)}</strong><small>${esc(goalProgress(g).text)}</small>${dueText(g, true) ? `<small>${dueText(g, true)}</small>` : ''}</span></button>`).join('')}
     ${gs.length ? '' : `<button class="tile" data-act="goal-new"><span class="pic plain blank">${icon('plus')}</span><span class="cap"><strong>Add your first goal</strong><small>A picture makes it easier to come back to.</small></span></button>`}
-  </div></div>`;
+  </div>`;
 }
 
 /* ---------- Charts: one weekly bar chart per number, never two scales on one chart ---------- */
@@ -317,7 +312,7 @@ function viewProgress() {
   return `${top4([[8, '8 weeks'], [26, '26 weeks']].map(([n, t], i) => `<button class="cell c${i + 3}" data-act="range" data-n="${n}" aria-pressed="${range === n}">${t}</button>`).join(''))}
   <header class="title"><h1>Progress</h1><p>Weekly totals,<br>Monday to Sunday</p></header>
   ${!has ? `<div class="pad"><p>Your graphs start with the first number you log.</p><button class="link" data-act="tab" data-id="today">Log today</button><br><button class="link" data-act="example-on">Open example data</button></div>` : `
-  ${metrics().map(m => `<figure class="chart ${tone(metrics(), m)}" data-chart="${esc(m.id)}"><div class="chart-top"><h2>${esc(m.name)}</h2><span class="tkey">Target ${withUnit(m.target, esc(m.unit))}</span></div>
+  ${metrics().map(m => `<figure class="chart" data-chart="${esc(m.id)}"><div class="chart-top"><h2>${esc(m.name)}</h2><span class="tkey">Target ${withUnit(m.target, esc(m.unit))}</span></div>
     <div class="read" aria-live="polite"><b></b><span></span></div><div class="plot-box"></div>
     <p>${esc(compare(m))}</p>
     <details><summary>Show as table</summary><table><tr><th>Week of</th><th>Total</th><th>Target</th></tr>${weekSeries(m).filter(w => w.v !== null).reverse().map(w => `<tr><td>${short(w.mon)}${w.now ? ', so far' : ''}</td><td>${withUnit(w.v, esc(m.unit))}</td><td>${withUnit(m.target, esc(m.unit))}</td></tr>`).join('')}</table></details>
@@ -411,8 +406,8 @@ function sheetTasks() {
   const list = tasksOn(today());
   return `${bar('Done', 'close')}<header class="title"><h1 id="sheet-title">Daily tasks</h1><p>The same list every day.<br>Changes save as you type.</p></header>
   <div class="paper"><ul class="rows">${list.map((t, i) => `<li class="edit"><input data-task="${esc(t.id)}" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Daily task" value="${esc(t.text)}">
-    <button class="box" data-act="task-up" data-id="${esc(t.id)}" aria-label="Move ${esc(t.text)} up" ${i ? '' : 'disabled'}>${icon('up')}</button><button class="box" data-act="task-del" data-id="${esc(t.id)}" aria-label="Remove ${esc(t.text)}">${icon('cross')}</button></li>`).join('')}</ul>
-  ${taskAdd()}</div><p class="pad under muted" style="padding-bottom:60px">Removing a task keeps what you crossed out on earlier days.</p>`;
+    <div><button class="cell" data-act="task-del" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.text)}">Delete</button><button class="cell" data-act="task-up" data-id="${esc(t.id)}" aria-label="Move ${esc(t.text)} up" ${i ? '' : 'disabled'}>Move up</button></div></li>`).join('')}</ul>
+  ${taskAdd()}</div><p class="pad under muted" style="padding-bottom:60px">Deleting a task keeps what you crossed out on earlier days.</p>`;
 }
 
 function sheetGoal() {
@@ -424,19 +419,34 @@ function sheetGoal() {
     ${g.why ? `<p style="margin-top:10px">${esc(g.why)}</p>` : ''}
     <p class="muted" style="margin-top:8px">${esc(prog.text)}${g.mode.startsWith('m:') ? ` logged since ${short(g.created)}` : ''}${g.due ? `<br>${dueText(g)}` : ''}</p>
     ${g.mode === 'number' ? `<form data-form="number" data-goal="${esc(g.id)}"><label class="f">Where are you now?<div style="display:flex;gap:14px;align-items:end"><input class="in" inputmode="decimal" name="current" value="${plain(g.current)}" autocomplete="off" enterkeyhint="done"><button class="btn">Update</button></div></label></form>` : ''}
+    ${g.mode === 'time' ? timesOf(g) : ''}
     <section><h2>Plan</h2><ul class="plan">${[...open, ...done].map(s => stepRow(g, s)).join('')}</ul>
       <form class="addstep" data-form="step-add" data-goal="${esc(g.id)}">
         <label class="f">Add a step<input class="in" name="text" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Something you can finish in one go"></label>
         <label class="f">Due <small>Optional</small><input class="in" type="date" name="due"></label>
         <button class="btn quiet wide" style="margin-top:20px">Add step</button></form></section>
-    <section class="row-btns" style="gap:24px">${state.goals[0] !== g ? `<button class="link" data-act="goal-top" data-id="${esc(g.id)}">Move to top of board</button>` : ''}<button class="link danger" data-act="goal-del" data-id="${esc(g.id)}">Delete goal</button></section>
+    <section class="row-btns" style="gap:24px">${state.goals[0] !== g ? `<button class="link" data-act="goal-top" data-id="${esc(g.id)}">Move to top of board</button>` : ''}<button class="link" data-act="goal-del" data-id="${esc(g.id)}">Delete goal</button></section>
   </div>`;
+}
+
+/* Hours, minutes and seconds as separate fields: the iPhone number pad has no colon */
+const clockFields = (name, sec) => `<span class="clock">${[['h', 'hours', sec ? Math.floor(sec / 3600) || '' : ''], ['m', 'min', sec ? Math.floor(sec % 3600 / 60) : ''], ['s', 'sec', sec ? pad(Math.round(sec % 60)) : '']]
+  .map(([k, t, v]) => `<label><input class="in" name="${name}-${k}" inputmode="numeric" maxlength="3" autocomplete="off" value="${v}" placeholder="0"><small>${t}</small></label>`).join('')}</span>`;
+const readClock = (f, name) => ['h', 'm', 's'].reduce((sum, k, i) => sum + (parseInt(f.elements[`${name}-${k}`]?.value, 10) || 0) * [3600, 60, 1][i], 0);
+
+function timesOf(g) {
+  const times = g.times || [], best = times.length ? bestTime(g) : 0;
+  const note = (t, i) => [short(t.d), t.s === best ? 'your best' : '', i ? (t.s === times[i - 1].s ? 'same as before' : `${clock(Math.abs(t.s - times[i - 1].s))} ${t.s < times[i - 1].s ? 'faster' : 'slower'} than before`) : 'first time'].filter(Boolean).join(', ');
+  return `<section><h2>Times</h2>
+    ${times.length ? `<p>${best <= g.timeTarget ? `You did it: ${clock(best)}.` : `${clock(best - g.timeTarget)} still to cut from your best.`}</p>` : ''}
+    <form data-form="time-add" data-goal="${esc(g.id)}"><fieldset><legend>Add a time</legend>${clockFields('new', 0)}</fieldset><button class="btn wide" style="margin-top:14px">Add time</button></form>
+    <ul class="plan" style="margin-top:20px">${times.map((t, i) => `<li class="time"><div><b>${clock(t.s)}</b><small>${note(t, i)}</small></div><button class="cell" data-act="time-del" data-goal="${esc(g.id)}" data-id="${esc(t.id)}" aria-label="Delete ${clock(t.s)}">Delete</button></li>`).reverse().join('')}</ul></section>`;
 }
 
 function sheetForm() {
   const g = state.goals.find(x => x.id === sheetView.id) || { title: '', why: '', due: '', mode: 'steps', target: '', unit: '' };
   const src = formPhoto === undefined ? photos[g.id] : formPhoto;
-  const opts = [['steps', 'Steps I tick off'], ['number', 'A number I update'], ...state.metrics.filter(m => !m.archived || g.mode === 'm:' + m.id).map(m => ['m:' + m.id, `Total ${m.name.toLowerCase()} from my check-ins`])];
+  const opts = [['steps', 'Steps I tick off'], ['number', 'A number I update'], ['time', 'A time I want to beat'], ...state.metrics.filter(m => !m.archived || g.mode === 'm:' + m.id).map(m => ['m:' + m.id, `Total ${m.name.toLowerCase()} from my check-ins`])];
   return `<form data-form="goal" data-id="${esc(g.id || '')}" novalidate>
   ${bar('Cancel', g.id ? 'goal-back' : 'close', '<button class="cell c4 go">Save</button>')}
   <div class="sheet-body"><h1 id="sheet-title">${g.id ? 'Edit goal' : 'New goal'}</h1>
@@ -445,13 +455,16 @@ function sheetForm() {
     <label class="f">Why it matters <small>Optional</small><textarea name="why" rows="2" maxlength="1000">${esc(g.why)}</textarea></label>
     <label class="f">Finish by <small>Optional</small><input class="in" type="date" name="due" value="${esc(g.due)}"></label>
     <label class="f">Measure progress by<select class="in" name="mode">${opts.map(([v, t]) => `<option value="${esc(v)}" ${g.mode === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
-    <div class="pair" data-target ${g.mode === 'steps' ? 'hidden' : ''} style="${g.mode === 'steps' ? 'display:none' : ''}"><label class="f">Target<input class="in" inputmode="decimal" name="target" autocomplete="off" value="${g.target ? plain(g.target) : ''}" placeholder="500"></label>
+    <div data-time ${g.mode === 'time' ? '' : 'hidden'}><fieldset><legend>Time to beat</legend>${clockFields('goal', g.timeTarget)}</fieldset><p class="err" data-err="time" hidden>Enter the time you want to beat.</p>
+      ${g.times?.length ? '' : `<fieldset><legend>Your time now <small>Optional</small></legend>${clockFields('start', 0)}</fieldset>`}</div>
+    <div class="pair" data-target ${['steps', 'time'].includes(g.mode) ? 'hidden' : ''}><label class="f">Target<input class="in" inputmode="decimal" name="target" autocomplete="off" value="${g.target ? plain(g.target) : ''}" placeholder="500"></label>
       <label class="f" data-unit style="${g.mode === 'number' ? '' : 'display:none'}">Unit<input class="in" name="unit" maxlength="10" autocomplete="off" value="${esc(g.unit)}" placeholder="km"></label></div><p class="err" data-err="target" hidden>Enter a target above zero.</p>
     <button class="btn wide" style="margin-top:26px">${g.id ? 'Save goal' : 'Add goal'}</button>
+    ${g.id ? `<button type="button" class="link" style="margin-top:14px" data-act="goal-del" data-id="${esc(g.id)}">Delete goal</button>` : ''}
   </div></form>`;
 }
 const photoBox = src => `${src ? `<span class="pic big"><img src="${esc(src)}" alt="Goal picture"></span>` : ''}
-  <div class="row-btns" style="gap:22px"><label class="link" style="display:inline-flex;align-items:center;cursor:pointer">${src ? 'Change picture' : 'Add a picture'}<input type="file" accept="image/*" data-photo style="position:absolute;width:1px;height:1px;opacity:0"></label>${src ? '<button type="button" class="link danger" data-act="photo-del">Remove picture</button>' : ''}</div>`;
+  <div class="row-btns" style="gap:22px"><label class="link" style="display:inline-flex;align-items:center;cursor:pointer">${src ? 'Change picture' : 'Add a picture'}<input type="file" accept="image/*" data-photo style="position:absolute;width:1px;height:1px;opacity:0"></label>${src ? '<button type="button" class="link" data-act="photo-del">Remove picture</button>' : ''}</div>`;
 
 function sheetSettings() {
   const ms = metrics();
@@ -460,9 +473,9 @@ function sheetSettings() {
   ${ms.map(m => `<div class="metric-form" data-mid="${esc(m.id)}">
     <label class="f">Name<input class="in" data-mf="name" maxlength="40" autocomplete="off" value="${esc(m.name)}"></label>
     <div class="pair"><label class="f">Weekly target<input class="in" data-mf="target" inputmode="decimal" autocomplete="off" value="${plain(m.target)}"></label><label class="f">Unit<input class="in" data-mf="unit" maxlength="10" autocomplete="off" value="${esc(m.unit)}" placeholder="none"></label></div>
-    <div class="pair" style="align-items:end"><label class="f">Each tap adds<input class="in" data-mf="step" inputmode="decimal" autocomplete="off" value="${plain(m.step)}"></label><button class="link danger" style="min-height:48px" data-act="metric-del" data-id="${esc(m.id)}">Stop tracking</button></div></div>`).join('')}
+    <div class="pair" style="align-items:end"><label class="f">Each tap adds<input class="in" data-mf="step" inputmode="decimal" autocomplete="off" value="${plain(m.step)}"></label><button class="link" style="min-height:48px" data-act="metric-del" data-id="${esc(m.id)}">Stop tracking</button></div></div>`).join('')}
   ${ms.length < 4 ? `<button class="btn quiet wide" style="margin-top:18px" data-act="metric-add">Track another number</button>` : ''}</section>
-  <section><h2>Daily tasks</h2><p class="muted">The list you cross out every day.</p><button class="link" data-act="tasks">Edit list</button></section>
+  <section><h2>Daily tasks</h2><p class="muted">The list you cross out every day.</p><button class="link" data-act="tasks">Edit or delete tasks</button></section>
   <section><h2>Backup</h2><p class="muted">Everything is stored on this phone only. Removing the app from your Home Screen deletes it, so keep a copy in Files.</p>
     <p class="muted" style="margin:8px 0 14px">Last backup: ${state.lastBackup ? short(state.lastBackup) : 'never'}</p>
     <div class="row-btns"><button class="btn" data-act="export" ${example ? 'disabled' : ''}>Save a backup</button><label class="btn quiet" style="display:inline-flex;align-items:center;cursor:pointer">Restore a backup<input type="file" accept=".json,application/json" data-import style="position:absolute;width:1px;height:1px;opacity:0"></label></div></section>
@@ -522,7 +535,7 @@ const act = {
     const undo = snapshot(), t = taskOf(b.dataset.id);
     if (t.created >= today()) { state.tasks = state.tasks.filter(x => x !== t); for (const d in state.days) if (isDone(d, t.id)) { state.days[d].t = state.days[d].t.filter(x => x !== t.id); tidy(d); } }
     else t.ended = today();
-    save(); const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; toast('Task removed.', undo);
+    save(); const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; toast('Task deleted.', undo);
   },
   tick(b) {
     const g = goalOf(b.dataset.goal), s = g.steps.find(x => x.id === b.dataset.id), from = goalProgress(g).p;
@@ -539,6 +552,7 @@ const act = {
   'goal-del'(b) { const undo = snapshot(), id = b.dataset.id; state.goals = state.goals.filter(g => g.id !== id); delete photos[id]; save(true); closeSheet(); toast('Goal deleted.', undo); },
   'step-edit'(b) { editingStep = b.dataset.id; const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; },
   'step-del'(b) { const undo = snapshot(), g = goalOf(b.dataset.goal); g.steps = g.steps.filter(s => s.id !== b.dataset.id); editingStep = null; save(); drawSheet(); toast('Step deleted.', undo); },
+  'time-del'(b) { const undo = snapshot(), g = goalOf(b.dataset.goal); g.times = g.times.filter(t => t.id !== b.dataset.id); save(); const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; toast('Time deleted.', undo); },
   'photo-del'() { formPhoto = null; $('[data-photo-box]').innerHTML = photoBox(null); },
   settings() { openSheet({ type: 'settings' }); },
   'metric-add'() { state.metrics.push({ id: uid(), name: 'New number', unit: '', step: 1, target: 5 }); save(); drawSheet(); const f = [...document.querySelectorAll('[data-mf=name]')].pop(); f.focus(); f.select(); },
@@ -571,7 +585,7 @@ document.addEventListener('input', e => {
     else { const n = toNum(t.value); if (n) m[d.mf] = n; }
     save();
   } else if (t.name === 'mode') {
-    $('[data-target]').style.display = t.value === 'steps' ? 'none' : ''; $('[data-target]').hidden = t.value === 'steps';
+    $('[data-target]').hidden = ['steps', 'time'].includes(t.value); $('[data-time]').hidden = t.value !== 'time';
     $('[data-unit]').style.display = t.value === 'number' ? '' : 'none';
   }
 });
@@ -584,7 +598,7 @@ document.addEventListener('change', async e => {
   else if ('import' in d && t.files[0]) { await importData(t.files[0]); t.value = ''; }     // so the same file can be picked again
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ('metric' in (e.target.dataset || {}) || 'task' in (e.target.dataset || {}))) e.target.blur(); });
-document.addEventListener('focusin', e => { if ('metric' in (e.target.dataset || {})) setTimeout(() => e.target.select?.(), 0); });
+document.addEventListener('focusin', e => { if ('metric' in (e.target.dataset || {}) || e.target.closest?.('.clock')) setTimeout(() => e.target.select?.(), 0); });
 
 document.addEventListener('submit', e => {
   e.preventDefault();
@@ -610,13 +624,21 @@ document.addEventListener('submit', e => {
     if (v === null) return toast('Enter a number.');
     g.current = v; save(); document.activeElement.blur(); drawSheet(); sheet.scrollTop = 0; raise(from, goalProgress(g).p);
     if (from < 1 && goalProgress(g).p >= 1) toast(`${g.title}: done.`);
+  } else if (d.form === 'time-add') {
+    const g = goalOf(d.goal), sec = readClock(f, 'new'), from = goalProgress(g).p;
+    if (!sec) { toast('Enter minutes and seconds.'); return f.elements['new-m'].focus(); }
+    g.times = [...(g.times || []), { id: uid(), d: today(), s: sec }]; save(); document.activeElement.blur();
+    const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; raise(from, goalProgress(g).p);
+    toast(from < 1 && goalProgress(g).p >= 1 ? `${g.title}: done.` : 'Time added.');
   } else if (d.form === 'goal') {
-    const mode = val('mode'), target = toNum(val('target')) || 0, bad = { title: !val('title'), target: mode !== 'steps' && !target };
+    const mode = val('mode'), target = toNum(val('target')) || 0, goalTime = readClock(f, 'goal'), startTime = readClock(f, 'start'), bad = { title: !val('title'), target: !['steps', 'time'].includes(mode) && !target, time: mode === 'time' && !goalTime };
     for (const k in bad) $(`[data-err=${k}]`, f).hidden = !bad[k];
-    if (bad.title || bad.target) return f.elements[bad.title ? 'title' : 'target'].focus();
+    if (bad.title || bad.target || bad.time) return f.elements[bad.title ? 'title' : bad.target ? 'target' : 'goal-m'].focus();
     let g = goalOf(d.id);
     if (!g) { g = { id: uid(), created: today(), current: 0, steps: [] }; state.goals.push(g); }
     Object.assign(g, { title: val('title'), why: val('why'), due: val('due'), mode, target, unit: val('unit') });
+    if (goalTime) g.timeTarget = goalTime;
+    if (startTime && mode === 'time') g.times = [...(g.times || []), { id: uid(), d: today(), s: startTime }];
     if (formPhoto !== undefined) { if (formPhoto) photos[g.id] = formPhoto; else delete photos[g.id]; }
     save(formPhoto !== undefined); openSheet({ type: 'goal', id: g.id });
   }
@@ -678,7 +700,8 @@ function makeExample() {
     { id: 'e1', title: 'Run a half marathon', why: 'Finish one before my next birthday.', due: addDays(t, 117), mode: 'steps', current: 0, target: 0, unit: '', created: ago(120), steps: [step('Run 5 km without stopping', ago(96)), step('Run 10 km', ago(58)), step('Buy proper shoes', ago(44)), step('Run 15 km', ago(2)), step('Register for the race', null, addDays(t, 5)), step('Run 18 km', null, addDays(t, 30))] },
     { id: 'e2', title: 'Read 12 books', why: '', due: addDays(t, 60), mode: 'number', current: 9, target: 12, unit: 'books', created: ago(140), steps: [] },
     { id: 'e3', title: 'Launch my portfolio site', why: 'Something to show when I apply for work.', due: addDays(t, 24), mode: 'steps', current: 0, target: 0, unit: '', created: ago(40), steps: [step('Pick three projects', ago(20)), step('Write the project texts', null, ago(1)), step('Build the pages', null), step('Ask two people to test it', null)] },
-    { id: 'e4', title: '300 focused hours', why: '', due: '', mode: 'm:focus', current: 0, target: 300, unit: '', created: ago(146), steps: [] }
+    { id: 'e4', title: '300 focused hours', why: '', due: '', mode: 'm:focus', current: 0, target: 300, unit: '', created: ago(146), steps: [] },
+    { id: 'e5', title: 'Run 5 km under 25 minutes', why: '', due: '', mode: 'time', current: 0, target: 0, unit: '', created: ago(90), steps: [], timeTarget: 1500, times: [[88, 1784], [61, 1702], [33, 1716], [9, 1621]].map(([n, sec], i) => ({ id: 't' + i, d: ago(n), s: sec })) }
   ];
   const mon = monday(t);
   s.reviews[addDays(mon, -7)] = { worked: 'Planning the next day the evening before.', blocked: 'Checking messages first thing.', change: 'No phone until the first focus block is done.' };
