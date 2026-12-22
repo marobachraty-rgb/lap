@@ -18,4 +18,8 @@ Personal tracker for one iPhone, opened from the Home Screen. Live at https://ma
 - iOS can close the database in the background. `save()` reconnects once.
 
 ## Look
-An exhibition sheet: paper, ink, one mauve, Playfair for headings and tasks, Archivo for the rest. Four columns with hairlines; the top cells, pictures and tabs sit on them. Square corners, no shadows, no cards, no icons where a word works. Change colours only in `:root` in `style.css`, and check dark mode.
+Two references in one: a black room with bright colour (lime, coral, mint, silver) and a paper exhibition sheet inside it. One dark theme for light and dark mode.
+- Readability first: Funnel at 16px or larger for everything you read or tap (15px only for chart labels, and tabs on the smallest iPhones). Playfair only for titles of 24px or more. No lines behind text.
+- Paper sheets hold what you cross out. Each number keeps one colour card everywhere (`tone()`). Lime means "do this" or "done".
+- Goal pictures hang on four columns on the Board, never in even rows. No tilted or overlapping cards.
+- Change colours only at the top of `style.css`.
