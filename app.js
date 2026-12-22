@@ -5,9 +5,15 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const round = n => Math.round(n * 100) / 100;
-const fmt = n => round(n).toLocaleString('en-GB', { maximumFractionDigits: 2 });
-const plain = n => String(round(n));      // for input fields: '5,000' would be read back as 5
-const toNum = s => { const n = parseFloat(String(s).replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) && n >= 0 ? round(n) : null; };
+const fmt = n => round(n).toLocaleString('en-GB', { maximumFractionDigits: 2 }).replace(/,/g, '\u00a0');
+const plain = n => String(round(n));      // for input fields
+/* Reads 1,5 and 1.5 as one and a half, and 1 500, 1,500 and 1.500 as fifteen hundred */
+const toNum = s => {
+  s = String(s).replace(/[\s']/g, '');
+  const cut = /^[1-9]\d{0,2}([.,]\d{3})+$/.test(s) ? -1 : Math.max(s.lastIndexOf(','), s.lastIndexOf('.'));
+  const n = parseFloat(cut < 0 ? s.replace(/[.,]/g, '') : s.slice(0, cut).replace(/[.,]/g, '') + '.' + s.slice(cut + 1));
+  return Number.isFinite(n) && n >= 0 ? round(n) : null;
+};
 const withUnit = (n, unit) => fmt(n) + (unit ? ' ' + unit : '');
 
 /* Dates are local 'YYYY-MM-DD' strings, so time zones and DST can't shift a day. */
@@ -23,13 +29,8 @@ const short = s => dateText(s, s.slice(0, 4) === today().slice(0, 4) ? { day: 'n
 const isDay = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s);
 
 const ICON = {
-  today: '<path d="M4 12.5l5 5L20 6.5"/>',
-  board: '<rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-  progress: '<path d="M4 20V11M10 20V5M16 20v-7M22 20H2"/>',
-  review: '<path d="M4 5h16M4 10h16M4 15h9M4 20h6"/>',
-  gear: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/>',
-  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', check: '<path d="M5 12.5l4.5 4.5L19 7"/>'
+  left: '<path d="M14.5 5l-7 7 7 7"/>', right: '<path d="M9.5 5l7 7-7 7"/>', up: '<path d="M12 20V5M5.5 11.5L12 5l6.5 6.5"/>',
+  plus: '<path d="M12 4v16M4 12h16"/>', minus: '<path d="M4 12h16"/>', check: '<path d="M4.5 12.5l5 5L19.5 7"/>', cross: '<path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/>'
 };
 const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -65,10 +66,9 @@ const fresh = () => ({
   v: 1,
   metrics: [
     { id: 'focus', name: 'Focus', unit: 'h', step: 0.5, target: 15 },
-    { id: 'tasks', name: 'Tasks finished', unit: '', step: 1, target: 20 },
     { id: 'workouts', name: 'Workouts', unit: '', step: 1, target: 4 }
   ],
-  days: {}, goals: [], reviews: {}, lastBackup: null
+  tasks: [], days: {}, goals: [], reviews: {}, lastBackup: null
 });
 
 let state = fresh(), photos = {}, real = null;       // `real` holds your own data while the example is open
@@ -77,7 +77,7 @@ let tab = 'today', day = today(), week = monday(today()), range = 8;
 let picked = {}, sheetView = null, formPhoto, editingStep = null, knownToday = today();
 
 async function save(withPhotos) {
-  if (example || !canSave) return;
+  if (example || !canSave) return false;
   const write = async () => {
     const own = example ? real : { state, photos };     // the example may open while a save is still running
     await store.put('state', JSON.stringify(own.state));
@@ -89,8 +89,10 @@ async function save(withPhotos) {
       if (err?.name === 'QuotaExceededError' || !await store.open()) throw err;
       await write();
     });
+    return true;
   } catch {
     toast("Couldn't save. Free up space on your phone, then try again.");
+    return false;
   }
 }
 
@@ -99,12 +101,13 @@ function clean(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.metrics) || !raw.days || typeof raw.days !== 'object') throw new Error('format');
   const str = (v, max = 4000) => typeof v === 'string' ? v.slice(0, max) : '';
   const num = (v, d) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : d;
-  const out = { v: 1, metrics: [], days: {}, goals: [], reviews: {}, lastBackup: isDay(raw.lastBackup) ? raw.lastBackup : null };
+  const out = { v: 1, metrics: [], tasks: [], days: {}, goals: [], reviews: {}, lastBackup: isDay(raw.lastBackup) ? raw.lastBackup : null };
   for (const m of raw.metrics) if (m && m.id) out.metrics.push({ id: str(m.id, 40), name: str(m.name, 40) || 'Unnamed', unit: str(m.unit, 10), step: num(m.step, 1) || 1, target: num(m.target, 1) || 1, ...(m.archived ? { archived: true } : {}) });
+  for (const t of Array.isArray(raw.tasks) ? raw.tasks : []) if (t && str(t.id) && str(t.text).trim()) out.tasks.push({ id: str(t.id, 40), text: str(t.text, 200), created: isDay(t.created) ? t.created : today(), ...(isDay(t.ended) ? { ended: t.ended } : {}) });
   for (const [k, d] of Object.entries(raw.days)) if (isDay(k) && d) {
     const m = {};
     for (const [id, v] of Object.entries(d.m || {})) if (out.metrics.some(x => x.id === id) && num(v, null) !== null) m[id] = v;
-    out.days[k] = { m, note: str(d.note) };
+    out.days[k] = { m, note: str(d.note), t: (Array.isArray(d.t) ? d.t : []).filter(id => out.tasks.some(t => t.id === id)) };
   }
   for (const g of Array.isArray(raw.goals) ? raw.goals : []) if (g && g.id) out.goals.push({
     id: str(g.id, 40), title: str(g.title, 200) || 'Untitled', why: str(g.why), due: isDay(g.due) ? g.due : '',
@@ -121,8 +124,19 @@ const cleanPhotos = p => Object.fromEntries(Object.entries(p || {}).filter(([, v
 const metrics = () => state.metrics.filter(m => !m.archived);
 const valueOn = (d, id) => state.days[d]?.m[id];
 const weekSum = (mon, id) => { let t = 0; for (let i = 0; i < 7; i++) t += valueOn(addDays(mon, i), id) || 0; return round(t); };
-const loggedDays = mon => { let n = 0; for (let i = 0; i < 7; i++) if (Object.keys(state.days[addDays(mon, i)]?.m || {}).length) n++; return n; };
+const loggedDays = mon => { let n = 0; for (let i = 0; i < 7; i++) { const r = state.days[addDays(mon, i)]; if (r && (Object.keys(r.m).length || r.t?.length)) n++; } return n; };
 const firstLog = () => Object.keys(state.days).filter(d => Object.keys(state.days[d].m).length).sort()[0] || null;
+
+const firstUse = () => [...Object.keys(state.days), ...state.tasks.map(t => t.created)].sort()[0] || null;
+
+/* Daily tasks are one list that comes back every day. A day only remembers which ones were crossed out,
+   and a removed task keeps its place in the days before it was removed. */
+const tasksOn = d => state.tasks.filter(t => d === today() ? !t.ended : t.created <= d && (!t.ended || d < t.ended));
+const isDone = (d, id) => !!state.days[d]?.t?.includes(id);
+function taskCount(d) {
+  const all = tasksOn(d), n = all.filter(t => isDone(d, t.id)).length;
+  return !all.length ? '' : n === all.length ? (n === 1 ? 'Your daily task is done' : `All ${n} daily tasks done`) : `${n} of ${all.length} daily tasks done`;
+}
 
 function goalProgress(g) {
   if (g.mode === 'steps') {
@@ -146,11 +160,14 @@ const sheetIn = $('#sheet-in');
 
 function render() {
   $('#tabs').innerHTML = [['today', 'Today'], ['board', 'Board'], ['progress', 'Progress'], ['review', 'Review']]
-    .map(([id, name]) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${name}</button>`).join('');
+    .map(([id, name]) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${name}</button>`).join('');
   $('#banner').innerHTML = banner();
   view.innerHTML = { today: viewToday, board: viewBoard, progress: viewProgress, review: viewReview }[tab]();
   if (tab === 'progress') drawCharts();
 }
+/* Every page starts with the same row of cells, sitting on the four columns */
+const top4 = cells => `<div class="top"><button class="cell ink" data-act="settings">Settings</button>${cells}</div>`;
+const arrows = (act, off, prev, next) => `<div class="cell split"><button data-act="${act}" data-n="-1" aria-label="${prev}">${icon('left')}</button><button data-act="${act}" data-n="1" aria-label="${next}" ${off ? 'disabled' : ''}>${icon('right')}</button></div>`;
 
 function banner() {
   const box = (text, act, label) => `<div class="banner">${text}${act ? `<button data-act="${act}">${label}</button>` : ''}</div>`;
@@ -159,12 +176,14 @@ function banner() {
   if (!canSave) return box("This browser isn't letting Lap save, so entries disappear when you close it. Open Lap from your Home Screen instead of a private tab or preview.");
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   if (ios && !installed) return box("Add Lap to your Home Screen before you log anything: tap Share, then Add to Home Screen. What you enter here in the browser may not carry over.");
-  const since = state.lastBackup || firstLog();
+  const since = state.lastBackup || firstUse();
   if (tab === 'today' && since && daysBetween(since, today()) >= 14) return box(state.lastBackup ? `Your last backup was ${daysBetween(since, today())} days ago.` : "You haven't saved a backup yet. If the app is removed, your data goes with it.", 'export', 'Save a backup');
   return '';
 }
 
-const relDay = d => d === today() ? 'Today' : d === addDays(today(), -1) ? 'Yesterday' : dateText(d, { weekday: 'long' });
+const relDay = d => d === today() ? 'Today' : d === addDays(today(), -1) ? 'Yesterday' : dateText(d, { year: 'numeric' });
+const taskRow = t => `<li><button class="row" role="checkbox" aria-checked="${isDone(day, t.id)}" data-act="task" data-id="${esc(t.id)}"><span class="serif"><span class="strike">${esc(t.text)}</span></span><span class="box">${icon('check')}</span></button></li>`;
+const taskAdd = () => `<form class="add" data-form="task-add"><input class="serif" name="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="Add a daily task" aria-label="Add a daily task"><button class="box ink" aria-label="Add">${icon('plus')}</button></form>`;
 
 function viewToday() {
   const isToday = day === today(), mon = monday(day), current = mon === monday(today());
@@ -177,63 +196,64 @@ function viewToday() {
     if (isToday && next) steps.push({ g, s: next });
   }
   steps.sort((a, b) => (!!a.s.done - !!b.s.done) || (a.s.due || '9').localeCompare(b.s.due || '9'));
-  return `
-  <header class="head">
-    <div><h1>${relDay(day)}</h1><p>${dateText(day, { day: 'numeric', month: 'long', ...(relDay(day) === 'Today' || relDay(day) === 'Yesterday' ? { weekday: 'long' } : { year: 'numeric' }) })}</p></div>
-    <div class="tools">
-      <button class="icon-btn" data-act="day" data-n="-1" aria-label="Previous day">${icon('left')}</button>
-      <button class="icon-btn" data-act="day" data-n="1" aria-label="Next day" ${isToday ? 'disabled' : ''}>${icon('right')}</button>
-      <button class="icon-btn" data-act="settings" aria-label="Settings">${icon('gear')}</button>
-    </div>
-  </header>
-  <div class="lanes">${ms.map(m => {
+  const list = tasksOn(day), started = Object.keys(state.days).length || state.tasks.length;
+  return `${top4(arrows('day', isToday, 'Previous day', 'Next day'))}
+  <header class="title mid"><h1>${dateText(day, { weekday: 'long' })}<br>${dateText(day, { day: 'numeric', month: 'long' })}</h1><p>${relDay(day)}<br><span data-count>${taskCount(day)}</span></p></header>
+  ${isToday || list.length ? `<section class="first"><div class="sec"><h2>Daily tasks</h2>${isToday && list.length ? '<button class="link" data-act="tasks">Edit list</button>' : ''}</div>
+    <ul class="rows" data-tasks>${list.map(taskRow).join('')}</ul>
+    ${isToday ? taskAdd() + (list.length ? '' : '<p class="pad small muted">Write each one once. It comes back every morning, ready to cross out again.</p>') : ''}</section>` : ''}
+  <section>${ms.length ? '<div class="sec"><h2>Numbers</h2></div>' : ''}<div class="lanes">${ms.map(m => {
     const v = valueOn(day, m.id);
     return `<div class="lane" data-lane="${esc(m.id)}">
-      <div class="lane-top"><div><h2>${esc(m.name)}</h2><p class="small" data-sum></p></div>
-        <div class="stepper">
-          <button data-act="bump" data-id="${esc(m.id)}" data-n="-1" aria-label="Less ${esc(m.name)}">${icon('minus')}</button>
-          <input inputmode="decimal" enterkeyhint="done" autocomplete="off" data-metric="${esc(m.id)}" aria-label="${esc(m.name)}${m.unit ? ' in ' + esc(m.unit) : ''}" value="${v === undefined ? '' : plain(v)}" placeholder="0" class="${v === undefined ? 'empty' : ''}">
-          <button class="plus" data-act="bump" data-id="${esc(m.id)}" data-n="1" aria-label="More ${esc(m.name)}">${icon('plus')}</button>
-        </div></div>
+      <div class="lane-name"><h3>${esc(m.name)}</h3><p class="small muted" data-sum></p></div>
+      <div class="stepper">
+        <button data-act="bump" data-id="${esc(m.id)}" data-n="-1" aria-label="Less ${esc(m.name)}">${icon('minus')}</button>
+        <input inputmode="decimal" enterkeyhint="done" autocomplete="off" data-metric="${esc(m.id)}" aria-label="${esc(m.name)}${m.unit ? ' in ' + esc(m.unit) : ''}" value="${v === undefined ? '' : plain(v)}" placeholder="0" class="${v === undefined ? 'empty' : ''}">
+        <button data-act="bump" data-id="${esc(m.id)}" data-n="1" aria-label="More ${esc(m.name)}">${icon('plus')}</button>
+      </div>
       <div class="track"><i></i>${current ? `<b style="left:${pace * 100}%"></b>` : ''}</div>
     </div>`;
   }).join('')}</div>
-  ${ms.length ? (current ? `<p class="key small muted"><i></i>Even pace for your weekly targets</p>` : '') : `<button class="link" data-act="settings">Choose what to track</button>`}
-  ${!example && !firstLog() ? `<section><p class="muted">Nothing logged yet. Tap + to log your first number, or see how it looks when it's in use.</p><button class="link" data-act="example-on">Open example data</button></section>` : ''}
-  <section><h2>${isToday ? 'Next steps' : 'Steps finished'}</h2>
-    ${steps.length ? `<ul class="steps">${steps.map(({ g, s }) => stepRow(g, s, true)).join('')}</ul>`
-      : `<p class="muted">${!isToday ? 'None on this day.' : state.goals.length ? 'Your goals have no open steps.' : 'Add a goal and its next step shows up here.'}</p>${isToday ? `<button class="link" data-act="${state.goals.length ? 'tab' : 'goal-new'}" data-id="board">${state.goals.length ? 'Go to your board' : 'Add a goal'}</button>` : ''}`}
+  ${ms.length ? (current ? `<p class="key small muted"><i></i>Even pace for your weekly targets</p>` : '') : `<p class="pad"><button class="link" data-act="settings">Choose numbers to track</button></p>`}</section>
+  <section><div class="sec"><h2>${isToday ? 'Next steps' : 'Steps finished'}</h2></div>
+    ${steps.length ? `<ul class="rows">${steps.map(({ g, s }) => stepRow(g, s, true)).join('')}</ul>`
+      : `<p class="pad muted">${!isToday ? 'None on this day.' : state.goals.length ? 'Your goals have no open steps.' : 'Add a goal and its next step shows up here.'}</p>${isToday ? `<p class="pad"><button class="link" data-act="${state.goals.length ? 'tab' : 'goal-new'}" data-id="board">${state.goals.length ? 'Go to your board' : 'Add a goal'}</button></p>` : ''}`}
   </section>
-  <section><label class="f" style="margin:0"><h2>Note</h2><small>Anything worth remembering when you review the week</small>
-    <textarea data-note rows="2">${esc(state.days[day]?.note)}</textarea></label></section>`;
+  <section class="pad"><label class="f"><h2>Note</h2><small>Anything worth remembering when you review the week</small>
+    <textarea data-note rows="2">${esc(state.days[day]?.note)}</textarea></label></section>
+  ${!example && !started ? `<section class="pad"><p class="muted">Want to see it in use first?</p><button class="link" data-act="example-on">Open example data</button></section>` : ''}`;
 }
 
+const fit = el => { const n = el.value.length; el.style.fontSize = n < 4 ? '' : n < 5 ? '29px' : n < 7 ? '22px' : '17px'; };     // long numbers get smaller
 function paintLanes() {
   const mon = monday(day), current = mon === monday(today());
   for (const el of document.querySelectorAll('[data-lane]')) {
     const m = state.metrics.find(x => x.id === el.dataset.lane), sum = weekSum(mon, m.id);
     $('[data-sum]', el).textContent = `${fmt(sum)} of ${withUnit(m.target, m.unit)} ${current ? 'this week' : 'that week'}`;
     $('.track i', el).style.width = Math.min(100, sum / m.target * 100) + '%';
+    fit($('input', el));
   }
 }
 
 function stepRow(g, s, showGoal) {
-  if (!showGoal && editingStep === s.id) return `<li><form data-form="step-edit" data-goal="${esc(g.id)}" data-id="${esc(s.id)}" style="width:100%;padding:4px 0 16px">
+  if (!showGoal && editingStep === s.id) return `<li><form class="pad" data-form="step-edit" data-goal="${esc(g.id)}" data-id="${esc(s.id)}" style="padding-top:4px;padding-bottom:22px">
     <label class="f">Step<input class="in" name="text" maxlength="300" required value="${esc(s.text)}"></label>
     <label class="f">Due <input class="in" type="date" name="due" value="${s.due}"></label>
-    <div class="row-btns" style="margin-top:14px"><button class="btn">Save step</button><button type="button" class="btn quiet" data-act="step-del" data-goal="${esc(g.id)}" data-id="${esc(s.id)}">Delete step</button></div></form></li>`;
+    <div class="row-btns" style="margin-top:18px"><button class="btn">Save step</button><button type="button" class="btn quiet" data-act="step-del" data-goal="${esc(g.id)}" data-id="${esc(s.id)}">Delete step</button></div></form></li>`;
   const late = s.due && !s.done && s.due < today();
-  const sub = [showGoal ? esc(g.title) : '', s.due && !s.done ? (late ? `Was due ${short(s.due)}` : `Due ${s.due === today() ? 'today' : short(s.due)}`) : '', !showGoal && s.done ? `Finished ${short(s.done)}` : ''];
-  return `<li class="${s.done ? 'done' : ''}">
-    <button class="tick" role="checkbox" aria-checked="${!!s.done}" aria-label="${esc(s.text)}" data-act="tick" data-goal="${esc(g.id)}" data-id="${esc(s.id)}"><span>${icon('check')}</span></button>
-    <button class="step-body" data-act="${showGoal ? 'goal' : 'step-edit'}" data-id="${esc(showGoal ? g.id : s.id)}"><span>${esc(s.text)}</span>${sub[0] ? `<small>${sub[0]}</small>` : ''}${sub[1] ? `<small class="${late ? 'late' : ''}">${sub[1]}</small>` : ''}${sub[2] ? `<small>${sub[2]}</small>` : ''}</button></li>`;
+  const when = s.due && !s.done ? (late ? `Was due ${short(s.due)}` : `Due ${s.due === today() ? 'today' : short(s.due)}`) : !showGoal && s.done ? `Finished ${short(s.done)}` : '';
+  return `<li class="step ${showGoal ? 'hung' : ''}" data-done="${!!s.done}">
+    ${showGoal ? pic(g, 'thumb') : ''}
+    <button class="step-body" data-act="${showGoal ? 'goal' : 'step-edit'}" data-id="${esc(showGoal ? g.id : s.id)}"><span class="serif"><span class="strike">${esc(s.text)}</span></span>${showGoal ? `<small>${esc(g.title)}</small>` : ''}${when ? `<small class="${late ? 'late' : ''}">${when}</small>` : ''}</button>
+    <button class="box" role="checkbox" aria-checked="${!!s.done}" aria-label="${esc(s.text)}" data-act="tick" data-goal="${esc(g.id)}" data-id="${esc(s.id)}">${icon('check')}</button></li>`;
 }
 
+/* The picture turns from grey to colour from the bottom up; without a picture it is a canvas being filled */
 function pic(g, cls = '') {
   const { p } = goalProgress(g), src = photos[g.id];
-  return `<span class="pic ${cls} ${src ? '' : 'plain'} ${p > .72 ? 'high' : ''}" style="--p:${p * 100}%">
+  return `<span class="pic ${cls} ${src ? '' : 'plain'}" style="--p:${p * 100}%">
     ${src ? `<img class="base" src="${esc(src)}" alt=""><span class="lit"><img src="${esc(src)}" alt=""></span>` : '<span class="lit"></span>'}
-    <span class="level"><b>${p >= 1 ? 'Done' : pct(p) + '%'}</b></span></span>`;
+    <span class="level"></span>${cls === 'thumb' ? '' : `<b>${p >= 1 ? 'Done' : pct(p) + '%'}</b>`}</span>`;
 }
 function dueText(g, tile) {
   if (!g.due) return '';
@@ -243,11 +263,12 @@ function dueText(g, tile) {
 }
 
 function viewBoard() {
-  const gs = state.goals, lone = (gs.length - 1) % 2 === 1;
-  return `<header class="head"><div><h1>Board</h1><p>Pictures fill with colour as you get closer.</p></div></header>
-  <div class="board">${gs.map((g, i) => `<button class="tile ${i ? '' : 'wide'}" data-act="goal" data-id="${esc(g.id)}">${pic(g)}
-      <strong>${esc(g.title)}</strong><small>${esc(goalProgress(g).text)}</small>${dueText(g, true) ? `<small>${dueText(g, true)}</small>` : ''}</button>`).join('')}
-    <button class="tile new ${lone ? '' : 'wide'}" data-act="goal-new">${icon('plus')}<span>${gs.length ? 'New goal' : 'Add your first goal'}</span></button>
+  const gs = state.goals;
+  return `${top4(`<button class="cell c4" data-act="goal-new">New goal</button>`)}
+  <header class="title"><h1>Board</h1>${gs.length ? '<p>Pictures turn to colour<br>as you get closer.</p>' : ''}</header>
+  <div class="board">${gs.map(g => `<button class="tile" data-act="goal" data-id="${esc(g.id)}">${pic(g)}
+      <span class="cap"><strong>${esc(g.title)}</strong><small>${esc(goalProgress(g).text)}</small>${dueText(g, true) ? `<small>${dueText(g, true)}</small>` : ''}</span></button>`).join('')}
+    ${gs.length ? '' : `<button class="tile" data-act="goal-new"><span class="pic plain blank">${icon('plus')}</span><span class="cap"><strong>Add your first goal</strong><small>A picture makes it easier to come back to.</small></span></button>`}
   </div>`;
 }
 
@@ -274,15 +295,15 @@ function compare(m) {
 }
 function viewProgress() {
   const has = firstLog();
-  return `<header class="head"><div><h1>Progress</h1><p>Weekly totals, Monday to Sunday</p></div></header>
-  ${!has ? `<p>Your graphs start with your first check-in.</p><button class="link" data-act="tab" data-id="today">Log today</button><br><button class="link" data-act="example-on">Open example data</button>` : `
-  <div class="seg" role="group" aria-label="Time range">${[[8, '8 weeks'], [26, '26 weeks']].map(([n, t]) => `<button data-act="range" data-n="${n}" aria-pressed="${range === n}">${t}</button>`).join('')}</div>
+  return `${top4([[8, '8 weeks'], [26, '26 weeks']].map(([n, t], i) => `<button class="cell c${i + 3}" data-act="range" data-n="${n}" aria-pressed="${range === n}">${t}</button>`).join(''))}
+  <header class="title"><h1>Progress</h1><p>Weekly totals,<br>Monday to Sunday</p></header>
+  ${!has ? `<div class="pad"><p>Your graphs start with the first number you log.</p><button class="link" data-act="tab" data-id="today">Log today</button><br><button class="link" data-act="example-on">Open example data</button></div>` : `
   ${metrics().map(m => `<figure class="chart" data-chart="${esc(m.id)}"><div class="chart-top"><h2>${esc(m.name)}</h2><span class="tkey">Target ${withUnit(m.target, esc(m.unit))}</span></div>
     <div class="read" aria-live="polite"><b></b><span></span></div><div class="plot-box"></div>
     <p class="small">${esc(compare(m))}</p>
     <details><summary>Show as table</summary><table><tr><th>Week of</th><th>Total</th><th>Target</th></tr>${weekSeries(m).filter(w => w.v !== null).reverse().map(w => `<tr><td>${short(w.mon)}${w.now ? ', so far' : ''}</td><td>${withUnit(w.v, esc(m.unit))}</td><td>${withUnit(m.target, esc(m.unit))}</td></tr>`).join('')}</table></details>
   </figure>`).join('')}
-  <p class="small muted" style="margin-top:20px">Days you didn't log count as zero. The outlined bar is the week still in progress.</p>`}`;
+  <p class="pad small muted" style="margin-top:28px">Days you didn't log count as zero. The outlined bar is the week still in progress.</p>`}`;
 }
 function niceMax(v) {
   const e = 10 ** Math.floor(Math.log10(v || 1));
@@ -299,8 +320,8 @@ function drawChart(fig) {
   let sel = picked[m.id]; if (!(sel >= 0 && sel < data.length) || data[sel].v === null) sel = data.length - 1;
   const bar = (d, i) => {
     if (!d.v) return '';
-    const inset = d.now ? .75 : 0, x = L + band * i + (band - bw) / 2 + inset, w = bw - inset * 2, h = Math.max(2, top + H - y(d.v)), r = Math.min(4, h, w / 2), t = top + H - h;
-    return `<path class="bar ${d.now ? 'now' : ''}" d="M${x} ${top + H}V${t + r}Q${x} ${t} ${x + r} ${t}H${x + w - r}Q${x + w} ${t} ${x + w} ${t + r}V${top + H}Z"/>`;
+    const inset = d.now ? .75 : 0, x = L + band * i + (band - bw) / 2 + inset, w = bw - inset * 2, h = Math.max(2, top + H - y(d.v)), t = top + H - h;
+    return `<rect class="bar ${d.now ? 'now' : ''} ${i === sel ? 'on' : ''}" x="${x}" y="${t}" width="${w}" height="${h}"/>`;
   };
   const every = data.length > 8 ? 6 : 2;
   const labels = data.map((d, i) => (data.length - 1 - i) % every === 0 ? `<text x="${L + band * (i + .5)}" y="${top + H + 20}" text-anchor="${i === data.length - 1 ? 'end' : 'middle'}" ${i === data.length - 1 ? `dx="${Math.min(band / 2, 18)}"` : ''}>${dateText(d.mon, { day: 'numeric', month: 'short' })}</text>` : '').join('');
@@ -308,7 +329,6 @@ function drawChart(fig) {
     ${[0, max / 2, max].map(t => `<line class="grid" x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text x="${L - 8}" y="${y(t) + 4.5}" text-anchor="end">${fmt(t)}</text>`).join('')}
     ${data.map(bar).join('')}
     <line class="goal" x1="${L}" x2="${W}" y1="${y(m.target)}" y2="${y(m.target)}"/>
-    <rect class="sel" x="${L + band * sel + (band - bw) / 2}" width="${bw}" y="${top + H + 2}" height="3" rx="1.5"/>
     ${labels}</svg>`;
   const s = data[sel];
   $('.read b', fig).textContent = withUnit(s.v || 0, m.unit);
@@ -323,6 +343,15 @@ function drawChart(fig) {
 /* ---------- Weekly review ---------- */
 const weekName = w => w === monday(today()) ? 'This week' : w === addDays(monday(today()), -7) ? 'Last week' : `Week of ${short(w)}`;
 const hasReview = r => r && (r.worked || r.blocked || r.change);
+/* One line per daily task, one square per day */
+function ledger(mon) {
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(mon, i)), past = days.filter(d => d <= today()), on = Object.fromEntries(past.map(d => [d, tasksOn(d)]));
+  const list = state.tasks.filter(t => past.some(d => on[d].includes(t)));
+  if (!list.length) return '';
+  const due = past.reduce((n, d) => n + on[d].length, 0), done = past.reduce((n, d) => n + on[d].filter(t => isDone(d, t.id)).length, 0);
+  return `<section class="pad"><h2>Daily tasks</h2><table class="ledger"><tr><th>${done} of ${due} done</th>${days.map(d => `<th><abbr title="${dateText(d, { weekday: 'long' })}">${dateText(d, { weekday: 'narrow' })}</abbr></th>`).join('')}</tr>
+    ${list.map(t => `<tr><td>${esc(t.text)}</td>${days.map(d => { const k = !on[d]?.includes(t) ? '' : isDone(d, t.id) ? 'yes' : 'no'; return `<td>${k ? `<i class="${k}"></i><span class="vh">${k === 'yes' ? 'done' : 'not done'}</span>` : ''}</td>`; }).join('')}</tr>`).join('')}</table></section>`;
+}
 function viewReview() {
   const end = addDays(week, 6), prev = addDays(week, -7), r = state.reviews[week] || {}, before = state.reviews[prev];
   const now = week === monday(today()), first = firstLog();
@@ -330,17 +359,18 @@ function viewReview() {
   const notes = []; for (let i = 0; i < 7; i++) { const d = addDays(week, i); if (state.days[d]?.note) notes.push([d, state.days[d].note]); }
   const past = Object.keys(state.reviews).filter(w => w !== week && hasReview(state.reviews[w])).sort().reverse();
   const elapsed = now ? daysBetween(week, today()) + 1 : 7;
-  const field = (k, title, hint) => `<label class="f">${title}${hint ? `<small>${hint}</small>` : ''}<textarea data-review="${k}" rows="3">${esc(r[k])}</textarea></label>`;
-  return `<header class="head"><div><h1>${weekName(week)}</h1><p>${short(week)} to ${short(end)}</p></div>
-    <div class="tools"><button class="icon-btn" data-act="week" data-n="-1" aria-label="Previous week">${icon('left')}</button><button class="icon-btn" data-act="week" data-n="1" aria-label="Next week" ${now ? 'disabled' : ''}>${icon('right')}</button></div></header>
-  ${before?.change ? `<div class="promise"><p class="small muted">The week before, you decided to change this</p><p>${esc(before.change)}</p></div>` : ''}
-  <table><tr><th>Logged ${loggedDays(week)} of ${elapsed} ${elapsed === 1 ? 'day' : 'days'}</th><th>Total</th><th>Target</th><th>Week before</th></tr>
-  ${metrics().map(m => `<tr><td>${esc(m.name)}</td><td><b>${withUnit(weekSum(week, m.id), esc(m.unit))}</b></td><td>${withUnit(m.target, esc(m.unit))}</td><td>${first && addDays(prev, 6) >= first ? withUnit(weekSum(prev, m.id), esc(m.unit)) : 'no data'}</td></tr>`).join('')}</table>
-  ${steps.length ? `<section><h2>Steps finished</h2><ul class="notes">${steps.map(({ g, s }) => `<li>${esc(s.text)}<br><span class="small muted">${esc(g.title)}</span></li>`).join('')}</ul></section>` : ''}
-  ${notes.length ? `<section><h2>Your notes</h2><ul class="notes">${notes.map(([d, n]) => `<li><span class="small muted">${dateText(d, { weekday: 'long' })}</span><br>${esc(n)}</li>`).join('')}</ul></section>` : ''}
-  <section><h2>Look back</h2>
+  const field = (k, title, hint) => `<label class="f">${title}${hint ? `<small style="display:block">${hint}</small>` : ''}<textarea data-review="${k}" rows="3">${esc(r[k])}</textarea></label>`;
+  return `${top4(arrows('week', now, 'Previous week', 'Next week'))}
+  <header class="title mid"><h1>${weekName(week).replace('Week of ', 'Week of<br>')}</h1><p>From ${dateText(week, { day: 'numeric', month: 'long' })}<br>to ${dateText(end, { day: 'numeric', month: 'long' })}</p></header>
+  ${before?.change ? `<div class="promise"><p class="small">The week before, you decided to change this</p><p class="serif">${esc(before.change)}</p></div>` : ''}
+  ${ledger(week)}
+  <section class="pad"><table><tr><th>Logged ${loggedDays(week)} of ${elapsed} ${elapsed === 1 ? 'day' : 'days'}</th><th>Total</th><th>Target</th><th>Week before</th></tr>
+  ${metrics().map(m => `<tr><td>${esc(m.name)}</td><td><b>${withUnit(weekSum(week, m.id), esc(m.unit))}</b></td><td>${withUnit(m.target, esc(m.unit))}</td><td>${first && addDays(prev, 6) >= first ? withUnit(weekSum(prev, m.id), esc(m.unit)) : 'no data'}</td></tr>`).join('')}</table></section>
+  ${steps.length ? `<section class="pad"><h2>Steps finished</h2><ul class="notes">${steps.map(({ g, s }) => `<li>${esc(s.text)}<br><span class="small muted">${esc(g.title)}</span></li>`).join('')}</ul></section>` : ''}
+  ${notes.length ? `<section class="pad"><h2>Your notes</h2><ul class="notes">${notes.map(([d, n]) => `<li><span class="small muted">${dateText(d, { weekday: 'long' })}</span><br>${esc(n)}</li>`).join('')}</ul></section>` : ''}
+  <section class="pad"><h2>Look back</h2>
     ${field('worked', 'What worked?')}${field('blocked', 'What got in the way?')}${field('change', 'One thing to change next week', 'You will see this at the top of next week’s review')}</section>
-  ${past.length ? `<section class="past"><h2>Earlier reviews</h2>${past.map(w => `<button data-act="week-go" data-id="${w}"><b>${weekName(w)}</b>${['worked', 'blocked', 'change'].map((k, i) => state.reviews[w][k] ? `<span>${['Worked', 'In the way', 'Change'][i]}: ${esc(state.reviews[w][k])}</span>` : '').join('')}</button>`).join('')}</section>` : ''}`;
+  ${past.length ? `<section class="pad past"><h2>Earlier reviews</h2>${past.map(w => `<button data-act="week-go" data-id="${w}"><b>${weekName(w)}</b>${['worked', 'blocked', 'change'].map((k, i) => state.reviews[w][k] ? `<span>${['Worked', 'In the way', 'Change'][i]}: ${esc(state.reviews[w][k])}</span>` : '').join('')}</button>`).join('')}</section>` : ''}`;
 }
 
 /* ---------- Sheets ---------- */
@@ -354,24 +384,32 @@ function closeSheet() { if (sheet.open) sheet.close(); }
 sheet.addEventListener('close', () => { document.documentElement.style.overflow = ''; document.body.append(toastEl); sheetView = null; render(); paintLanes(); });
 
 function drawSheet() {
-  sheetIn.innerHTML = { goal: sheetGoal, form: sheetForm, settings: sheetSettings }[sheetView.type]();
+  sheetIn.innerHTML = { goal: sheetGoal, form: sheetForm, settings: sheetSettings, tasks: sheetTasks }[sheetView.type]();
 }
-const bar = (left, leftAct, right = '') => `<div class="sheet-bar"><button type="button" class="link" data-act="${leftAct}">${left}</button>${right}</div>`;
+const bar = (left, leftAct, right = '') => `<div class="top stuck"><button type="button" class="cell ink" data-act="${leftAct}">${left}</button>${right}</div>`;
+
+function sheetTasks() {
+  const list = tasksOn(today());
+  return `${bar('Done', 'close')}<header class="title"><h1 id="sheet-title">Daily tasks</h1><p>The same list every day.<br>Changes save as you type.</p></header>
+  <ul class="rows">${list.map((t, i) => `<li class="edit"><input class="serif" data-task="${esc(t.id)}" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Daily task" value="${esc(t.text)}">
+    <button class="box" data-act="task-up" data-id="${esc(t.id)}" aria-label="Move ${esc(t.text)} up" ${i ? '' : 'disabled'}>${icon('up')}</button><button class="box" data-act="task-del" data-id="${esc(t.id)}" aria-label="Remove ${esc(t.text)}">${icon('cross')}</button></li>`).join('')}</ul>
+  ${taskAdd()}<p class="pad small muted" style="margin-top:14px;padding-bottom:60px">Removing a task keeps what you crossed out on earlier days.</p>`;
+}
 
 function sheetGoal() {
   const g = state.goals.find(x => x.id === sheetView.id), prog = goalProgress(g);
   const open = g.steps.filter(s => !s.done).sort((a, b) => (a.due || '9').localeCompare(b.due || '9')), done = g.steps.filter(s => s.done).sort((a, b) => b.done.localeCompare(a.done));
-  return `${bar('Close', 'close', `<button class="link" data-act="goal-form" data-id="${esc(g.id)}">Edit</button>`)}
-  <div class="sheet-body">${pic(g, 'big')}
+  return `${bar('Close', 'close', `<button class="cell c4" data-act="goal-form" data-id="${esc(g.id)}">Edit</button>`)}
+  ${pic(g, 'big')}<div class="sheet-body">
     <h1 id="sheet-title">${esc(g.title)}</h1>
-    ${g.why ? `<p style="margin-top:6px">${esc(g.why)}</p>` : ''}
-    <p class="muted" style="margin-top:6px">${esc(prog.text)}${g.mode.startsWith('m:') ? ` logged since ${short(g.created)}` : ''}${g.due ? `<br>${dueText(g)}` : ''}</p>
-    ${g.mode === 'number' ? `<form data-form="number" data-goal="${esc(g.id)}"><label class="f">Where are you now?<div style="display:flex;gap:10px;align-items:stretch"><input class="in" inputmode="decimal" name="current" value="${plain(g.current)}" autocomplete="off" enterkeyhint="done"><button class="btn" style="margin-top:7px">Update</button></div></label></form>` : ''}
-    <section><h2>Plan</h2><ul class="steps">${[...open, ...done].map(s => stepRow(g, s)).join('')}</ul>
+    ${g.why ? `<p style="margin-top:10px">${esc(g.why)}</p>` : ''}
+    <p class="small muted" style="margin-top:8px">${esc(prog.text)}${g.mode.startsWith('m:') ? ` logged since ${short(g.created)}` : ''}${g.due ? `<br>${dueText(g)}` : ''}</p>
+    ${g.mode === 'number' ? `<form data-form="number" data-goal="${esc(g.id)}"><label class="f">Where are you now?<div style="display:flex;gap:14px;align-items:end"><input class="in" inputmode="decimal" name="current" value="${plain(g.current)}" autocomplete="off" enterkeyhint="done"><button class="btn">Update</button></div></label></form>` : ''}
+    <section><h2>Plan</h2><ul class="rows bleed">${[...open, ...done].map(s => stepRow(g, s)).join('')}</ul>
       <form class="addstep" data-form="step-add" data-goal="${esc(g.id)}">
-        <label class="f" style="margin-top:0">Add a step<input class="in" name="text" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Something you can finish in one go"></label>
+        <label class="f">Add a step<input class="in" name="text" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Something you can finish in one go"></label>
         <label class="f">Due <small>Optional</small><input class="in" type="date" name="due"></label>
-        <button class="btn quiet wide" style="margin-top:14px">Add step</button></form></section>
+        <button class="btn quiet wide" style="margin-top:20px">Add step</button></form></section>
     <section class="row-btns" style="gap:24px">${state.goals[0] !== g ? `<button class="link" data-act="goal-top" data-id="${esc(g.id)}">Move to top of board</button>` : ''}<button class="link danger" data-act="goal-del" data-id="${esc(g.id)}">Delete goal</button></section>
   </div>`;
 }
@@ -381,8 +419,8 @@ function sheetForm() {
   const src = formPhoto === undefined ? photos[g.id] : formPhoto;
   const opts = [['steps', 'Steps I tick off'], ['number', 'A number I update'], ...state.metrics.filter(m => !m.archived || g.mode === 'm:' + m.id).map(m => ['m:' + m.id, `Total ${m.name.toLowerCase()} from my check-ins`])];
   return `<form data-form="goal" data-id="${esc(g.id || '')}" novalidate>
-  ${bar('Cancel', g.id ? 'goal-back' : 'close', '<button class="link">Save</button>')}
-  <div class="sheet-body"><h1 id="sheet-title" style="margin-top:0">${g.id ? 'Edit goal' : 'New goal'}</h1>
+  ${bar('Cancel', g.id ? 'goal-back' : 'close', '<button class="cell c4">Save</button>')}
+  <div class="sheet-body"><h1 id="sheet-title">${g.id ? 'Edit goal' : 'New goal'}</h1>
     <div data-photo-box style="margin-top:18px">${photoBox(src)}</div>
     <label class="f">Goal<input class="in" name="title" maxlength="200" autocomplete="off" value="${esc(g.title)}" placeholder="Run a half marathon"></label><p class="err" data-err="title" hidden>Give the goal a name.</p>
     <label class="f">Why it matters <small>Optional</small><textarea name="why" rows="2" maxlength="1000">${esc(g.why)}</textarea></label>
@@ -398,13 +436,14 @@ const photoBox = src => `${src ? `<span class="pic big"><img src="${esc(src)}" a
 
 function sheetSettings() {
   const ms = metrics();
-  return `${bar('Done', 'close')}<div class="sheet-body"><h1 id="sheet-title" style="margin-top:0">Settings</h1>
-  <section style="margin-top:22px"><h2>What you track</h2><p class="muted">Two or three numbers is plenty. Changes save as you type.</p>
+  return `${bar('Done', 'close')}<div class="sheet-body"><h1 id="sheet-title">Settings</h1>
+  <section><h2>Numbers</h2><p class="muted">Two or three numbers is plenty. Changes save as you type.</p>
   ${ms.map(m => `<div class="metric-form" data-mid="${esc(m.id)}">
     <label class="f">Name<input class="in" data-mf="name" maxlength="40" autocomplete="off" value="${esc(m.name)}"></label>
     <div class="pair"><label class="f">Weekly target<input class="in" data-mf="target" inputmode="decimal" autocomplete="off" value="${plain(m.target)}"></label><label class="f">Unit<input class="in" data-mf="unit" maxlength="10" autocomplete="off" value="${esc(m.unit)}" placeholder="none"></label></div>
-    <div class="pair" style="align-items:end"><label class="f">Each tap adds<input class="in" data-mf="step" inputmode="decimal" autocomplete="off" value="${plain(m.step)}"></label><button class="link danger" style="min-height:50px" data-act="metric-del" data-id="${esc(m.id)}">Stop tracking</button></div></div>`).join('')}
+    <div class="pair" style="align-items:end"><label class="f">Each tap adds<input class="in" data-mf="step" inputmode="decimal" autocomplete="off" value="${plain(m.step)}"></label><button class="link danger" style="min-height:48px" data-act="metric-del" data-id="${esc(m.id)}">Stop tracking</button></div></div>`).join('')}
   ${ms.length < 4 ? `<button class="btn quiet wide" style="margin-top:18px" data-act="metric-add">Track another number</button>` : ''}</section>
+  <section><h2>Daily tasks</h2><p class="muted">The list you cross out every day.</p><button class="link" data-act="tasks">Edit list</button></section>
   <section><h2>Backup</h2><p class="muted">Everything is stored on this phone only. Removing the app from your Home Screen deletes it, so keep a copy in Files.</p>
     <p class="muted" style="margin:8px 0 14px">Last backup: ${state.lastBackup ? short(state.lastBackup) : 'never'}</p>
     <div class="row-btns"><button class="btn" data-act="export" ${example ? 'disabled' : ''}>Save a backup</button><label class="btn quiet" style="display:inline-flex;align-items:center;cursor:pointer">Restore a backup<input type="file" accept=".json,application/json" data-import style="position:absolute;width:1px;height:1px;opacity:0"></label></div></section>
@@ -427,8 +466,9 @@ function snapshot() {
 
 /* ---------- Actions ---------- */
 const goalOf = id => state.goals.find(g => g.id === id);
-const dayRec = d => state.days[d] ||= { m: {}, note: '' };
-const tidy = d => { const r = state.days[d]; if (r && !r.note && !Object.keys(r.m).length) delete state.days[d]; };
+const dayRec = d => { const r = state.days[d] ||= { m: {}, note: '' }; r.t ||= []; return r; };
+const tidy = d => { const r = state.days[d]; if (r && !r.note && !Object.keys(r.m).length && !r.t?.length) delete state.days[d]; };
+const taskOf = id => state.tasks.find(t => t.id === id);
 const refresh = () => { render(); paintLanes(); };
 
 function setMetric(id, v) {
@@ -446,7 +486,24 @@ const act = {
   bump(b) {
     const id = b.dataset.id, m = state.metrics.find(x => x.id === id), v = Math.max(0, round((valueOn(day, id) || 0) + m.step * b.dataset.n));
     setMetric(id, v);
-    const input = $(`[data-metric="${CSS.escape(id)}"]`); input.value = plain(v); input.classList.remove('empty');
+    const input = $(`[data-metric="${CSS.escape(id)}"]`); input.value = plain(v); input.classList.remove('empty'); fit(input);
+  },
+  task(b) {
+    const r = dayRec(day), id = b.dataset.id, on = !r.t.includes(id);
+    r.t = on ? [...r.t, id] : r.t.filter(x => x !== id); tidy(day); save();
+    b.setAttribute('aria-checked', on); $('[data-count]').textContent = taskCount(day);
+  },
+  tasks() { openSheet({ type: 'tasks' }); },
+  'task-up'(b) {
+    const list = tasksOn(today()), t = taskOf(b.dataset.id), before = list[list.indexOf(t) - 1]; if (!before) return;
+    state.tasks = state.tasks.filter(x => x !== t); state.tasks.splice(state.tasks.indexOf(before), 0, t); save();
+    const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y;
+  },
+  'task-del'(b) {
+    const undo = snapshot(), t = taskOf(b.dataset.id);
+    if (t.created >= today()) { state.tasks = state.tasks.filter(x => x !== t); for (const d in state.days) if (isDone(d, t.id)) { state.days[d].t = state.days[d].t.filter(x => x !== t.id); tidy(d); } }
+    else t.ended = today();
+    save(); const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; toast('Task removed.', undo);
   },
   tick(b) {
     const g = goalOf(b.dataset.goal), s = g.steps.find(x => x.id === b.dataset.id), from = goalProgress(g).p;
@@ -485,6 +542,7 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-act]
 document.addEventListener('input', e => {
   const t = e.target, d = t.dataset;
   if ('metric' in d) { const v = t.value.trim() === '' ? null : toNum(t.value); if (v !== null || t.value.trim() === '') setMetric(d.metric, v); t.classList.toggle('empty', t.value.trim() === ''); }
+  else if ('task' in d) { if (t.value.trim()) { taskOf(d.task).text = t.value.trim(); save(); } }
   else if ('note' in d) { dayRec(day).note = t.value; tidy(day); save(); }
   else if ('review' in d) { (state.reviews[week] ||= { worked: '', blocked: '', change: '' })[d.review] = t.value; if (!hasReview(state.reviews[week])) delete state.reviews[week]; save(); }
   else if ('mf' in d) {
@@ -500,18 +558,26 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   const t = e.target, d = t.dataset;
-  if ('metric' in d) { const v = valueOn(day, d.metric); t.value = v === undefined ? '' : plain(v); }
+  if ('metric' in d) { const v = valueOn(day, d.metric); t.value = v === undefined ? '' : plain(v); fit(t); }
   else if ('mf' in d) { const m = state.metrics.find(x => x.id === t.closest('[data-mid]').dataset.mid); t.value = typeof m[d.mf] === 'number' ? plain(m[d.mf]) : m[d.mf]; }
+  else if ('task' in d) t.value = taskOf(d.task).text;
   else if ('photo' in d && t.files[0]) { try { formPhoto = await shrink(t.files[0]); $('[data-photo-box]').innerHTML = photoBox(formPhoto); } catch { toast("That file couldn't be read as a picture. Try a JPEG or PNG."); } }
-  else if ('import' in d && t.files[0]) importData(t.files[0]);
+  else if ('import' in d && t.files[0]) { await importData(t.files[0]); t.value = ''; }     // so the same file can be picked again
 });
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && 'metric' in (e.target.dataset || {})) e.target.blur(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && ('metric' in (e.target.dataset || {}) || 'task' in (e.target.dataset || {}))) e.target.blur(); });
 document.addEventListener('focusin', e => { if ('metric' in (e.target.dataset || {})) setTimeout(() => e.target.select?.(), 0); });
 
 document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target, d = f.dataset, val = n => (f.elements[n]?.value || '').trim();
-  if (d.form === 'step-add') {
+  if (d.form === 'task-add') {
+    if (!val('text')) return f.elements.text.focus();
+    const t = { id: uid(), text: val('text'), created: today() }; state.tasks.push(t); save();
+    if (sheet.open) { drawSheet(); $('[data-form=task-add] input', sheetIn).focus(); return; }
+    /* The row is added in place, so the keyboard stays open for the next task */
+    $('[data-tasks]').insertAdjacentHTML('beforeend', taskRow(t)); f.reset(); f.elements.text.focus();
+    $('[data-count]').textContent = taskCount(day); f.scrollIntoView({ block: 'nearest' });
+  } else if (d.form === 'step-add') {
     if (!val('text')) return f.elements.text.focus();
     const g = goalOf(d.goal), from = goalProgress(g).p;
     g.steps.push({ id: uid(), text: val('text'), due: val('due'), done: null }); save();
@@ -571,7 +637,8 @@ async function importData(file) {
     const raw = JSON.parse(await file.text()), next = clean(raw.state);
     if (example) { example = false; state = real.state; photos = real.photos; real = null; }
     const undo = snapshot(); state = next; photos = cleanPhotos(raw.photos); picked = {};
-    await save(true); closeSheet(); refresh(); toast('Backup restored.', undo);
+    const saved = await save(true); closeSheet(); refresh();
+    toast(saved ? 'Backup restored.' : "The backup is open, but this phone didn't save it. Free up space, then restore it again.", undo);
   } catch { toast("That isn't a Lap backup. Pick the .json file you saved from this app."); }
 }
 
@@ -582,8 +649,11 @@ function makeExample() {
   for (let i = 146; i >= 0; i--) {
     const d = ago(i), wd = (toDate(d).getDay() + 6) % 7, grow = 1 - i / 146, dip = i > 52 && i < 67 ? .35 : 1, wknd = wd > 4;
     if (i && rnd() < .1) continue;
-    s.days[d] = { m: { focus: Math.round((wknd ? .8 : 1.7 + grow * 1.3) * dip * (.6 + rnd() * .8) * 2) / 2, tasks: Math.round((wknd ? 1 : 3 + grow * 1.2) * dip * (.5 + rnd())), workouts: rnd() < (.42 + grow * .2) * dip ? 1 : 0 }, note: notes[i] || '' };
+    s.days[d] = { m: { focus: Math.round((wknd ? .8 : 1.7 + grow * 1.3) * dip * (.6 + rnd() * .8) * 2) / 2, workouts: rnd() < (.42 + grow * .2) * dip ? 1 : 0 }, note: notes[i] || '' };
   }
+  s.tasks = [['Make the bed', .92], ['Read 20 pages', .7], ['No phone before nine', .55], ['Walk outside', .8], ['Plan tomorrow', .62]].map(([text, p], i) => ({ id: 'd' + i, text, created: ago(146), p }));
+  for (let i = 0; i < 147; i++) { const d = s.days[ago(i)]; if (d) d.t = s.tasks.filter((x, n) => i ? rnd() < x.p : n < 2).map(x => x.id); }
+  s.tasks.forEach(x => delete x.p);
   const step = (text, done, due = '') => ({ id: uid(), text, due, done });
   s.goals = [
     { id: 'e1', title: 'Run a half marathon', why: 'Finish one before my next birthday.', due: addDays(t, 117), mode: 'steps', current: 0, target: 0, unit: '', created: ago(120), steps: [step('Run 5 km without stopping', ago(96)), step('Run 10 km', ago(58)), step('Buy proper shoes', ago(44)), step('Run 15 km', ago(2)), step('Register for the race', null, addDays(t, 5)), step('Run 18 km', null, addDays(t, 30))] },
@@ -594,25 +664,33 @@ function makeExample() {
   const mon = monday(t);
   s.reviews[addDays(mon, -7)] = { worked: 'Planning the next day the evening before.', blocked: 'Checking messages first thing.', change: 'No phone until the first focus block is done.' };
   s.reviews[addDays(mon, -14)] = { worked: 'Training in the morning.', blocked: 'Too many small tasks.', change: 'Plan at most five tasks a day.' };
-  const svg = b => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440" preserveAspectRatio="xMidYMid slice">${b}</svg>`);
-  const books = [['#C8452F', 62, 300], ['#E9B44C', 44, 262], ['#1F6F78', 70, 322], ['#F2E3C6', 38, 280], ['#3D405B', 56, 306], ['#D9764A', 48, 250], ['#5E8C61', 66, 312], ['#8C3B4A', 42, 286], ['#E9B44C', 58, 300], ['#1F6F78', 46, 268], ['#C8452F', 60, 318]];
-  let x = 14;
+  /* Two small paintings: plain shapes pushed around by noise and lit like thick paint */
+  const paint = b => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" width="640" height="480" preserveAspectRatio="xMidYMid slice"><filter id="p" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".02 .035" numOctaves="3" seed="8" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="18" xChannelSelector="R" yChannelSelector="G" result="a"/>
+    <feTurbulence type="fractalNoise" baseFrequency=".16 .07" numOctaves="2" seed="21" result="f"/><feDisplacementMap in="a" in2="f" scale="10" xChannelSelector="G" yChannelSelector="B" result="c"/>
+    <feColorMatrix in="f" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0" result="h"/><feDiffuseLighting in="h" surfaceScale="1.6" diffuseConstant="1.13" lighting-color="#fff" result="l"><feDistantLight azimuth="235" elevation="60"/></feDiffuseLighting>
+    <feBlend in="c" in2="l" mode="multiply"/></filter><g filter="url(#p)">${b}</g></svg>`);
+  const books = [['#6E3B2E', 58, 300], ['#C9B48A', 42, 262], ['#3C4A52', 66, 322], ['#D8CDB8', 36, 280], ['#4B3A35', 54, 306], ['#9A6A45', 46, 250], ['#66705E', 62, 312], ['#7A3A3C', 40, 286], ['#B79A62', 56, 300], ['#2F3D48', 44, 268], ['#8C4B38', 60, 318]];
+  let x = 10;
   return { state: s, photos: {
-    e1: svg('<rect width="640" height="440" fill="#F7B267"/><circle cx="455" cy="165" r="62" fill="#FFF1C9"/><path d="M0 230L110 130 210 215 330 95 470 225 560 160 640 220V440H0Z" fill="#7A6C9D"/><path d="M0 290Q160 200 330 270T640 240V440H0Z" fill="#3E7C6B"/><path d="M0 350Q200 270 400 330T640 310V440H0Z" fill="#24594A"/><path d="M250 440Q330 380 300 345T372 292Q388 280 372 270L382 270Q404 282 390 297 350 330 360 350 400 385 400 440Z" fill="#F3DFC1"/>'),
-    e2: svg(`<rect width="640" height="440" fill="#F0D9B5"/>${books.map(([c, w, h]) => { const r = `<rect x="${x}" y="${392 - h}" width="${w}" height="${h}" fill="${c}"/><rect x="${x}" y="${392 - h + 34}" width="${w}" height="10" fill="#fff" opacity=".45"/>`; x += w + 2; return r; }).join('')}<rect y="392" width="640" height="48" fill="#7B4B2A"/>`)
+    e1: paint('<rect x="-40" y="-40" width="720" height="560" fill="#B9BDBE"/><rect x="-40" y="-40" width="720" height="110" fill="#A3ABB0"/><rect x="-40" y="120" width="720" height="60" fill="#D3CFC4"/><path d="M-40 232V120H40V96H96V140H150V84H214V150H262V206L300 236Z" fill="#8D8680"/><path d="M-40 236V150H20V136H70V170H128V128H190V190H232V240Z" fill="#A99A86"/><path d="M680 236V70H600V52H530V96H476V130H430V176H392V214L352 236Z" fill="#7C7B7C"/><path d="M680 240V120H628V104H560V150H510V176H452V240Z" fill="#94877A"/><path d="M-40 230H680V520H-40Z" fill="#8F8A86"/><path d="M296 232H350L560 520H60Z" fill="#B5AEA4"/><path d="M318 232H330L372 520H262Z" fill="#CFC8BB"/><path d="M-40 300L250 236-40 420Z" fill="#6F6C6B"/><path d="M680 300L400 236 680 430Z" fill="#767170"/><path d="M430 250Q452 236 470 256L476 330 492 408H470L454 352 436 410H414L428 330Z" fill="#23262C"/><circle cx="451" cy="236" r="15" fill="#B98E74"/><path d="M432 268L408 312 420 318 440 290Z" fill="#23262C"/><path d="M214 262Q226 252 236 264L240 306 248 350H236L226 320 216 350H204L212 306Z" fill="#3A3436"/><circle cx="225" cy="254" r="9" fill="#A98370"/>'),
+    e2: paint(`<rect x="-40" y="-40" width="720" height="560" fill="#5B4A40"/><rect x="-40" y="-40" width="720" height="130" fill="#46382F"/>${books.map(([c, w, h]) => { const r = `<rect x="${x}" y="${412 - h}" width="${w}" height="${h}" fill="${c}"/><rect x="${x + w - 9}" y="${412 - h}" width="9" height="${h}" fill="#1C1614" opacity=".45"/><rect x="${x + 4}" y="${412 - h + 36}" width="${w - 14}" height="9" fill="#D9C08A" opacity=".75"/>`; x += w + 3; return r; }).join('')}<rect x="-40" y="410" width="720" height="110" fill="#2E221C"/><rect x="-40" y="410" width="720" height="16" fill="#7B5A40"/>`)
   } };
 }
 
 /* ---------- Start ---------- */
 let resizeTimer;
 addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => tab === 'progress' && drawCharts(), 120); });
-/* iOS keeps the app suspended for days: move on to the new day when it comes back */
-document.addEventListener('visibilitychange', () => {
+/* Move on to the new day at midnight, and when the phone wakes the app after days in the background */
+function newDay(typingCanWait) {
   if (document.visibilityState !== 'visible' || today() === knownToday) return;
+  if (typingCanWait && !sheet.open && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   const was = knownToday; knownToday = today();
   if (day === was) day = today(); if (week === monday(was)) week = monday(today());
   if (!sheet.open) refresh();
-});
+}
+document.addEventListener('visibilitychange', () => newDay(false));
+setInterval(() => newDay(true), 20000);
 
 (async () => {
   canSave = !window.LAP_PREVIEW && await store.open();
