@@ -13,6 +13,8 @@ Personal tracker for one iPhone, opened from the Home Screen. Live at https://ma
 
 ## How it works
 - Daily tasks: `state.tasks` is one list that repeats every day. `state.days[date].t` holds the ids crossed out that day. A removed task gets an `ended` date, so earlier days stay correct.
+- `task.sched` lists its weekdays (Monday is 0) with the date each choice started; `task.plan` is "when and where". Both are optional: without `sched` a task is for every day. Changing days must never rewrite earlier days.
+- "This week's change" on Today is `reviews[last week's Monday].change`, the same text as in the review.
 - Goals with `mode: 'time'` count down to `timeTarget`. `times` holds every logged time in seconds: the first is 0 %, the best one counts. Changing a goal's mode keeps the old numbers.
 - Everything typed by hand must be easy to correct and delete, right after it is added, with Undo.
 - Put numbers in input fields with `plain()`, never `fmt()`, and read them with `toNum()`.

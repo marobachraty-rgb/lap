@@ -24,6 +24,8 @@ const toDate = s => { const [y, m, d] = s.split('-').map(Number); return new Dat
 const addDays = (s, n) => { const d = toDate(s); d.setDate(d.getDate() + n); return iso(d); };
 const today = () => iso(new Date());
 const monday = s => addDays(s, -((toDate(s).getDay() + 6) % 7));
+const WEEK = [0, 1, 2, 3, 4, 5, 6], DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const weekday = s => (toDate(s).getDay() + 6) % 7;      // Monday is 0
 const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / 864e5);
 const dateText = (s, opt) => toDate(s).toLocaleDateString('en-GB', opt);
 const short = s => dateText(s, s.slice(0, 4) === today().slice(0, 4) ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
@@ -75,7 +77,7 @@ const fresh = () => ({
 let state = fresh(), photos = {}, real = null;       // `real` holds your own data while the example is open
 let canSave = false, example = false;
 let tab = 'today', day = today(), week = monday(today()), range = 8;
-let picked = {}, sheetView = null, formPhoto, editingStep = null, knownToday = today();
+let picked = {}, sheetView = null, formPhoto, editingStep = null, editingTask = null, knownToday = today();
 
 async function save(withPhotos) {
   if (example || !canSave) return false;
@@ -104,7 +106,7 @@ function clean(raw) {
   const num = (v, d) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : d;
   const out = { v: 1, metrics: [], tasks: [], days: {}, goals: [], reviews: {}, lastBackup: isDay(raw.lastBackup) ? raw.lastBackup : null };
   for (const m of raw.metrics) if (m && m.id) out.metrics.push({ id: str(m.id, 40), name: str(m.name, 40) || 'Unnamed', unit: str(m.unit, 10), step: num(m.step, 1) || 1, target: num(m.target, 1) || 1, ...(m.archived ? { archived: true } : {}) });
-  for (const t of Array.isArray(raw.tasks) ? raw.tasks : []) if (t && str(t.id) && str(t.text).trim()) out.tasks.push({ id: str(t.id, 40), text: str(t.text, 200), created: isDay(t.created) ? t.created : today(), ...(isDay(t.ended) ? { ended: t.ended } : {}) });
+  for (const t of Array.isArray(raw.tasks) ? raw.tasks : []) if (t && str(t.id) && str(t.text).trim()) out.tasks.push({ id: str(t.id, 40), text: str(t.text, 200), created: isDay(t.created) ? t.created : today(), ...(isDay(t.ended) ? { ended: t.ended } : {}), ...(str(t.plan).trim() ? { plan: str(t.plan, 120).trim() } : {}), ...cleanSched(t.sched) });
   for (const [k, d] of Object.entries(raw.days)) if (isDay(k) && d) {
     const m = {};
     for (const [id, v] of Object.entries(d.m || {})) if (out.metrics.some(x => x.id === id) && num(v, null) !== null) m[id] = v;
@@ -121,6 +123,10 @@ function clean(raw) {
   for (const [k, r] of Object.entries(raw.reviews || {})) if (isDay(k) && r) out.reviews[k] = { worked: str(r.worked), blocked: str(r.blocked), change: str(r.change) };
   return out;
 }
+function cleanSched(list) {
+  const ok = (Array.isArray(list) ? list : []).filter(x => x && isDay(x.from) && Array.isArray(x.days)).map(x => ({ from: x.from, days: WEEK.filter(n => x.days.includes(n)) })).filter(x => x.days.length);
+  return ok.length ? { sched: ok.sort((a, b) => a.from.localeCompare(b.from)) } : {};
+}
 const cleanPhotos = p => Object.fromEntries(Object.entries(p || {}).filter(([, v]) => typeof v === 'string' && /^data:image\//.test(v)));
 
 /* ---------- Sums ---------- */
@@ -132,9 +138,13 @@ const firstLog = () => Object.keys(state.days).filter(d => Object.keys(state.day
 
 const firstUse = () => [...Object.keys(state.days), ...state.tasks.map(t => t.created)].sort()[0] || null;
 
-/* Daily tasks are one list that comes back every day. A day only remembers which ones were crossed out,
-   and a removed task keeps its place in the days before it was removed. */
-const tasksOn = d => state.tasks.filter(t => d === today() ? !t.ended : t.created <= d && (!t.ended || d < t.ended));
+/* Daily tasks are one list that comes back. A day only remembers which ones were crossed out, and a removed task keeps
+   its place in the days before it was removed. `sched` holds the weekdays of a task and the date each choice started,
+   so changing the days never rewrites earlier weeks. Without `sched` a task is for every day. */
+const activeTasks = () => state.tasks.filter(t => !t.ended);
+const daysOf = (t, d) => (t.sched || []).filter(x => x.from <= d).pop()?.days || WEEK;
+const tasksOn = d => state.tasks.filter(t => (d === today() ? !t.ended : t.created <= d && (!t.ended || d < t.ended)) && (daysOf(t, d).includes(weekday(d)) || isDone(d, t.id)));
+const daysText = days => days.length === 7 ? 'Every day' : days.join() === '0,1,2,3,4' ? 'Monday to Friday' : days.join() === '5,6' ? 'Weekends' : days.map(n => DAY_NAMES[n]).join(', ');
 const isDone = (d, id) => !!state.days[d]?.t?.includes(id);
 function taskCount(d) {
   const all = tasksOn(d), n = all.filter(t => isDone(d, t.id)).length;
@@ -192,10 +202,18 @@ function banner() {
 }
 
 const relDay = d => d === today() ? 'Today' : d === addDays(today(), -1) ? 'Yesterday' : dateText(d, { year: 'numeric' });
-const taskRow = t => `<li><button class="row" role="checkbox" aria-checked="${isDone(day, t.id)}" data-act="task" data-id="${esc(t.id)}"><span class="say"><span class="strike">${esc(t.text)}</span></span><span class="dot">${icon('check')}</span></button></li>`;
+const taskRow = t => `<li><button class="row" role="checkbox" aria-checked="${isDone(day, t.id)}" data-act="task" data-id="${esc(t.id)}"><span class="say"><span class="strike">${esc(t.text)}</span>${t.plan ? `<small>${esc(t.plan)}</small>` : ''}</span><span class="dot">${icon('check')}</span></button></li>`;
+const notToday = () => { const rest = activeTasks().filter(t => !tasksOn(today()).includes(t)); return rest.length ? `Not today: ${rest.map(t => `${esc(t.text)} (${daysText(daysOf(t, today()))})`).join(', ')}.` : ''; };
+/* The one thing you chose in last week's review, in front of you every day of this week */
+const changeFor = d => state.reviews[addDays(monday(d), -7)]?.change?.trim() || '';
+function weekChange(isToday) {
+  const text = changeFor(day);
+  if (text) return `<div class="promise change"><div><p>${monday(day) === monday(today()) ? "This week's change" : "That week's change"}</p>${isToday ? '<button class="cell" data-act="change">Edit</button>' : ''}</div><p class="serif">${esc(text)}</p></div>`;
+  return isToday ? '<p class="pad under"><button class="link" data-act="change">Choose one thing to change this week</button></p>' : '';
+}
 function paintTasks() {
   $('[data-count]').textContent = taskCount(day);
-  const edit = $('[data-edit-tasks]'); if (edit) edit.hidden = !tasksOn(day).length;
+  const edit = $('[data-edit-tasks]'); if (edit) edit.hidden = !activeTasks().length;
 }
 const taskAdd = () => `<form class="add" data-form="task-add"><input name="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="Add a daily task" aria-label="Add a daily task"><button class="dot go" aria-label="Add">${icon('plus')}</button></form>`;
 
@@ -213,9 +231,10 @@ function viewToday() {
   const list = tasksOn(day), started = Object.keys(state.days).length || state.tasks.length;
   return `${top4(arrows('day', isToday, 'Previous day', 'Next day'))}
   <header class="title day"><div><h1>${dateText(day, { weekday: 'long' })} <span>${dateText(day, { day: 'numeric', month: 'long' })}</span></h1><p>${isToday ? (list.length ? '' : 'Today') : relDay(day)} <span data-count>${taskCount(day)}</span></p></div></header>
-  ${isToday || list.length ? `<section class="first"><div class="sec"><h2>Daily tasks</h2>${isToday ? `<button class="cell" data-act="tasks" data-edit-tasks ${list.length ? '' : 'hidden'}>Edit or delete</button>` : ''}</div>
+  ${weekChange(isToday)}
+  ${isToday || list.length ? `<section class="first"><div class="sec"><h2>Daily tasks</h2>${isToday ? `<button class="cell" data-act="tasks" data-edit-tasks ${activeTasks().length ? '' : 'hidden'}>Edit or delete</button>` : ''}</div>
     <div class="paper"><ul class="rows" data-tasks>${list.map(taskRow).join('')}</ul>${isToday ? taskAdd() : ''}</div>
-    ${isToday && !list.length ? '<p class="pad under muted">Write each one once. It comes back every morning, ready to cross out again.</p>' : ''}</section>` : ''}
+    ${!isToday ? '' : !activeTasks().length ? '<p class="pad under muted">Write each one once. It comes back every morning, ready to cross out again.</p>' : notToday() ? `<p class="pad under muted">${notToday()}</p>` : ''}</section>` : ''}
   <section>${ms.length ? '<div class="sec"><h2>Numbers</h2></div>' : ''}<div class="lanes">${ms.map(m => {
     const v = valueOn(day, m.id);
     return `<div class="lane" data-lane="${esc(m.id)}">
@@ -383,13 +402,13 @@ function viewReview() {
   ${steps.length ? `<section class="pad"><h2>Steps finished</h2><ul class="notes">${steps.map(({ g, s }) => `<li>${esc(s.text)}<br><span class="muted">${esc(g.title)}</span></li>`).join('')}</ul></section>` : ''}
   ${notes.length ? `<section class="pad"><h2>Your notes</h2><ul class="notes">${notes.map(([d, n]) => `<li><span class="muted">${dateText(d, { weekday: 'long' })}</span><br>${esc(n)}</li>`).join('')}</ul></section>` : ''}
   <section class="pad"><h2>Look back</h2>
-    ${field('worked', 'What worked?')}${field('blocked', 'What got in the way?')}${field('change', 'One thing to change next week', 'You will see this at the top of next week’s review')}</section>
+    ${field('worked', 'What worked?')}${field('blocked', 'What got in the way?')}${field('change', 'One thing to change next week', 'You will see this on Today every day next week')}</section>
   ${past.length ? `<section class="pad past"><h2>Earlier reviews</h2>${past.map(w => `<button data-act="week-go" data-id="${w}"><b>${weekName(w)}</b>${['worked', 'blocked', 'change'].map((k, i) => state.reviews[w][k] ? `<span>${['Worked', 'In the way', 'Change'][i]}: ${esc(state.reviews[w][k])}</span>` : '').join('')}</button>`).join('')}</section>` : ''}`;
 }
 
 /* ---------- Sheets ---------- */
 function openSheet(v) {
-  sheetView = v; editingStep = null; formPhoto = undefined;
+  sheetView = v; editingStep = null; editingTask = null; formPhoto = undefined;
   drawSheet();
   if (!sheet.open) { sheet.showModal(); document.documentElement.style.overflow = 'hidden'; }
   sheet.scrollTop = 0;
@@ -397,17 +416,27 @@ function openSheet(v) {
 function closeSheet() { if (sheet.open) sheet.close(); }
 sheet.addEventListener('close', () => { document.documentElement.style.overflow = ''; document.body.append(toastEl); sheetView = null; render(); paintLanes(); });
 
+const redrawSheet = () => { const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y; };
 function drawSheet() {
-  sheetIn.innerHTML = { goal: sheetGoal, form: sheetForm, settings: sheetSettings, tasks: sheetTasks }[sheetView.type]();
+  sheetIn.innerHTML = { goal: sheetGoal, form: sheetForm, settings: sheetSettings, tasks: sheetTasks, change: sheetChange }[sheetView.type]();
 }
 const bar = (left, leftAct, right = '') => `<div class="top stuck"><button type="button" class="cell ink" data-act="${leftAct}">${left}</button>${right}</div>`;
 
 function sheetTasks() {
-  const list = tasksOn(today());
-  return `${bar('Done', 'close')}<header class="title"><h1 id="sheet-title">Daily tasks</h1><p>The same list every day.<br>Changes save as you type.</p></header>
-  <div class="paper"><ul class="rows">${list.map((t, i) => `<li class="edit"><input data-task="${esc(t.id)}" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Daily task" value="${esc(t.text)}">
-    <div><button class="cell" data-act="task-del" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.text)}">Delete</button><button class="cell" data-act="task-up" data-id="${esc(t.id)}" aria-label="Move ${esc(t.text)} up" ${i ? '' : 'disabled'}>Move up</button></div></li>`).join('')}</ul>
-  ${taskAdd()}</div><p class="pad under muted" style="padding-bottom:60px">Deleting a task keeps what you crossed out on earlier days.</p>`;
+  const list = activeTasks();
+  return `${bar('Done', 'close')}<header class="title"><h1 id="sheet-title">Daily tasks</h1><p>Changes save as you type.</p></header>
+  <div class="paper"><ul class="rows">${list.map((t, i) => { const days = daysOf(t, today()), open = editingTask === t.id; return `<li class="edit"><input data-task="${esc(t.id)}" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Daily task" value="${esc(t.text)}">
+    ${open ? `<fieldset><legend>Days</legend><span class="days">${WEEK.map(n => `<button type="button" data-act="task-day" data-id="${esc(t.id)}" data-n="${n}" aria-pressed="${days.includes(n)}" aria-label="${DAY_NAMES[n]}">${DAY_NAMES[n].slice(0, 2)}</button>`).join('')}</span></fieldset>
+      <label class="f">When and where <small>Optional</small><input class="in" data-plan="${esc(t.id)}" maxlength="120" autocomplete="off" enterkeyhint="done" value="${esc(t.plan || '')}" placeholder="After breakfast, in the kitchen"></label>`
+      : `<p class="muted">${daysText(days)}${t.plan ? `<br>${esc(t.plan)}` : ''}</p>`}
+    <div><button class="cell" data-act="task-plan" data-id="${esc(t.id)}" aria-expanded="${open}">${open ? 'Close' : 'Days and plan'}</button><button class="cell" data-act="task-up" data-id="${esc(t.id)}" aria-label="Move ${esc(t.text)} up" ${i ? '' : 'disabled'}>Move up</button><button class="cell" data-act="task-del" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.text)}">Delete</button></div></li>`; }).join('')}</ul>
+  ${taskAdd()}</div><p class="pad under muted" style="padding-bottom:60px">Deleting a task or changing its days keeps earlier days as they were.</p>`;
+}
+
+/* Saved as "one thing to change next week" in last week's review, so both places show the same text */
+function sheetChange() {
+  return `${bar('Done', 'close')}<div class="sheet-body"><h1 id="sheet-title">This week</h1>
+    <label class="f">One thing to change this week<small style="display:block">It stays at the top of Today until Sunday. Changes save as you type.</small><textarea data-change rows="3" placeholder="No phone until the first task is done">${esc(state.reviews[addDays(monday(today()), -7)]?.change)}</textarea></label></div>`;
 }
 
 function sheetGoal() {
@@ -503,6 +532,11 @@ const tidy = d => { const r = state.days[d]; if (r && !r.note && !Object.keys(r.
 const taskOf = id => state.tasks.find(t => t.id === id);
 const refresh = () => { render(); paintLanes(); };
 
+function setReview(w, key, text) {
+  (state.reviews[w] ||= { worked: '', blocked: '', change: '' })[key] = text;
+  if (!hasReview(state.reviews[w])) delete state.reviews[w];
+  save();
+}
 function setMetric(id, v) {
   const r = dayRec(day);
   if (v === null) delete r.m[id]; else r.m[id] = v;
@@ -526,8 +560,18 @@ const act = {
     b.setAttribute('aria-checked', on); paintTasks();
   },
   tasks() { openSheet({ type: 'tasks' }); },
+  change() { openSheet({ type: 'change' }); $('[data-change]').focus(); },
+  'task-plan'(b) { editingTask = editingTask === b.dataset.id ? null : b.dataset.id; redrawSheet(); $(`[data-act=task-plan][data-id="${CSS.escape(b.dataset.id)}"]`)?.focus({ preventScroll: true }); },
+  'task-day'(b) {
+    const t = taskOf(b.dataset.id), n = +b.dataset.n, now = daysOf(t, today()), days = WEEK.filter(x => (x === n) !== now.includes(x));
+    if (!days.length) return toast('Keep at least one day.');
+    const before = (t.sched || []).filter(x => x.from < today());
+    t.sched = [...before, { from: today(), days }];
+    if (!before.length && days.length === 7) delete t.sched;
+    save(); b.setAttribute('aria-pressed', days.includes(n));
+  },
   'task-up'(b) {
-    const list = tasksOn(today()), t = taskOf(b.dataset.id), before = list[list.indexOf(t) - 1]; if (!before) return;
+    const list = activeTasks(), t = taskOf(b.dataset.id), before = list[list.indexOf(t) - 1]; if (!before) return;
     state.tasks = state.tasks.filter(x => x !== t); state.tasks.splice(state.tasks.indexOf(before), 0, t); save();
     const y = sheet.scrollTop; drawSheet(); sheet.scrollTop = y;
   },
@@ -577,7 +621,9 @@ document.addEventListener('input', e => {
   if ('metric' in d) { const v = t.value.trim() === '' ? null : toNum(t.value); if (v !== null || t.value.trim() === '') setMetric(d.metric, v); t.classList.toggle('empty', t.value.trim() === ''); }
   else if ('task' in d) { if (t.value.trim()) { taskOf(d.task).text = t.value.trim(); save(); } }
   else if ('note' in d) { dayRec(day).note = t.value; tidy(day); save(); }
-  else if ('review' in d) { (state.reviews[week] ||= { worked: '', blocked: '', change: '' })[d.review] = t.value; if (!hasReview(state.reviews[week])) delete state.reviews[week]; save(); }
+  else if ('plan' in d) { const x = taskOf(d.plan); if (t.value.trim()) x.plan = t.value.trim(); else delete x.plan; save(); }
+  else if ('review' in d) setReview(week, d.review, t.value);
+  else if ('change' in d) setReview(addDays(monday(today()), -7), 'change', t.value);
   else if ('mf' in d) {
     const m = state.metrics.find(x => x.id === t.closest('[data-mid]').dataset.mid);
     if (d.mf === 'name') { if (t.value.trim()) m.name = t.value.trim(); }
@@ -597,7 +643,7 @@ document.addEventListener('change', async e => {
   else if ('photo' in d && t.files[0]) { try { formPhoto = await shrink(t.files[0]); $('[data-photo-box]').innerHTML = photoBox(formPhoto); } catch { toast("That file couldn't be read as a picture. Try a JPEG or PNG."); } }
   else if ('import' in d && t.files[0]) { await importData(t.files[0]); t.value = ''; }     // so the same file can be picked again
 });
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && ('metric' in (e.target.dataset || {}) || 'task' in (e.target.dataset || {}))) e.target.blur(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && ['metric', 'task', 'plan'].some(k => k in (e.target.dataset || {}))) e.target.blur(); });
 document.addEventListener('focusin', e => { if ('metric' in (e.target.dataset || {}) || e.target.closest?.('.clock')) setTimeout(() => e.target.select?.(), 0); });
 
 document.addEventListener('submit', e => {
@@ -692,8 +738,8 @@ function makeExample() {
     if (i && rnd() < .1) continue;
     s.days[d] = { m: { focus: Math.round((wknd ? .8 : 1.7 + grow * 1.3) * dip * (.6 + rnd() * .8) * 2) / 2, workouts: rnd() < (.42 + grow * .2) * dip ? 1 : 0 }, note: notes[i] || '' };
   }
-  s.tasks = [['Make the bed', .92], ['Read 20 pages', .7], ['No phone before nine', .55], ['Walk outside', .8], ['Plan tomorrow', .62]].map(([text, p], i) => ({ id: 'd' + i, text, created: ago(146), p }));
-  for (let i = 0; i < 147; i++) { const d = s.days[ago(i)]; if (d) d.t = s.tasks.filter((x, n) => i ? rnd() < x.p : n < 2).map(x => x.id); }
+  s.tasks = [['Make the bed', .92], ['Read 20 pages', .7, 'In bed, before sleep'], ['No phone before nine', .55], ['Gym', .85, 'Straight after work', [0, 2, 4]], ['Plan tomorrow', .62]].map(([text, p, plan, days], i) => ({ id: 'd' + i, text, created: ago(146), p, ...(plan ? { plan } : {}), ...(days ? { sched: [{ from: ago(146), days }] } : {}) }));
+  for (let i = 0; i < 147; i++) { const d = s.days[ago(i)]; if (d) d.t = s.tasks.filter((x, n) => daysOf(x, ago(i)).includes(weekday(ago(i))) && (i ? rnd() < x.p : n < 2)).map(x => x.id); }
   s.tasks.forEach(x => delete x.p);
   const step = (text, done, due = '') => ({ id: uid(), text, due, done });
   s.goals = [
